@@ -7,6 +7,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      qrcode-terminal:
+        specifier: ^0.12.0
+        version: 0.12.0
     devDependencies:
       '@types/node':
         specifier: ^26.6.12
@@ -14,9 +18,6 @@ importers:
       '@types/qrcode-terminal':
         specifier: ^0.12.2
         version: 0.12.2
-      qrcode-terminal:
-        specifier: ^0.12.0
-        version: 0.12.0
       typescript:
         specifier: ^7.1.2
         version: 7.1.2

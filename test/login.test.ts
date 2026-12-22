@@ -16,7 +16,7 @@ test('login shows the QR, polls until confirmed, and saves credentials', async (
 
   try {
     const creds = await login({
-      baseUrl: fake.baseUrl,
+      baseUrl: `${fake.baseUrl}/`,
       stateDir,
       displayQr: (content) => shown.push(content),
       pollIntervalMs: 1,
@@ -42,6 +42,69 @@ test('login fails clearly when the QR code expires', async () => {
       /过期/,
     );
     assert.equal(loadCredentials(stateDir), null);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('login fails clearly when the QR endpoint errors', async () => {
+  const fake = await startFakeIlink({
+    statuses: [],
+    failures: { '/ilink/bot/get_bot_qrcode': { status: 500, body: { error: 'boom' } } },
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+
+  try {
+    await assert.rejects(
+      login({ baseUrl: fake.baseUrl, stateDir, displayQr: () => {}, pollIntervalMs: 1 }),
+      /获取登录二维码失败：HTTP 500/,
+    );
+  } finally {
+    await fake.close();
+  }
+});
+
+test('login fails clearly when the QR response has no qrcode', async () => {
+  const fake = await startFakeIlink({
+    statuses: [],
+    failures: { '/ilink/bot/get_bot_qrcode': { status: 200, body: {} } },
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+
+  try {
+    await assert.rejects(
+      login({ baseUrl: fake.baseUrl, stateDir, displayQr: () => {}, pollIntervalMs: 1 }),
+      /缺少 qrcode/,
+    );
+  } finally {
+    await fake.close();
+  }
+});
+
+test('login fails clearly when confirmation carries no bot_token', async () => {
+  const fake = await startFakeIlink({ statuses: [{ status: 'confirmed' }] });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+
+  try {
+    await assert.rejects(
+      login({ baseUrl: fake.baseUrl, stateDir, displayQr: () => {}, pollIntervalMs: 1 }),
+      /bot_token/,
+    );
+    assert.equal(loadCredentials(stateDir), null);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('login times out when the QR is never confirmed', async () => {
+  const fake = await startFakeIlink({ statuses: [{ status: 'waiting' }] });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+
+  try {
+    await assert.rejects(
+      login({ baseUrl: fake.baseUrl, stateDir, displayQr: () => {}, pollIntervalMs: 1, timeoutMs: 5 }),
+      /超时/,
+    );
   } finally {
     await fake.close();
   }

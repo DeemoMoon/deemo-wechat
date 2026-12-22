@@ -7,11 +7,10 @@ export interface LoginOptions {
   displayQr?: (content: string) => void;
   pollIntervalMs?: number;
   timeoutMs?: number;
-  sleep?: (ms: number) => Promise<void>;
   log?: (message: string) => void;
 }
 
-const sleepDefault = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export async function login(options: LoginOptions): Promise<BotCredentials> {
   const {
@@ -20,7 +19,6 @@ export async function login(options: LoginOptions): Promise<BotCredentials> {
     displayQr = () => {},
     pollIntervalMs = 1500,
     timeoutMs = 120_000,
-    sleep = sleepDefault,
     log = () => {},
   } = options;
 

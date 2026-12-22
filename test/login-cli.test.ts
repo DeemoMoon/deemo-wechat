@@ -4,12 +4,15 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startFakeIlink } from './fake-ilink.ts';
 import { loadCredentials } from '../src/state/token-store.ts';
 
+const loginCli = fileURLToPath(new URL('../src/cli/login.ts', import.meta.url));
+
 function runLogin(baseUrl: string, stateDir: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['src/cli/login.ts'], {
+    const child = spawn(process.execPath, [loginCli], {
       env: { ...process.env, WECHAT_ILINK_BASE_URL: baseUrl, WECHAT_ILINK_STATE_DIR: stateDir },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

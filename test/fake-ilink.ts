@@ -4,6 +4,7 @@ export interface FakeIlinkOptions {
   qrcode?: string;
   qrContent?: string;
   statuses: Array<Record<string, unknown>>;
+  failures?: Record<string, { status: number; body: unknown }>;
 }
 
 export interface FakeIlink {
@@ -22,6 +23,12 @@ export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIli
     requests.push({ path: url.pathname + url.search, headers: req.headers });
     res.setHeader('content-type', 'application/json');
 
+    const failure = options.failures?.[url.pathname];
+    if (failure) {
+      res.statusCode = failure.status;
+      res.end(JSON.stringify(failure.body));
+      return;
+    }
     if (url.pathname === '/ilink/bot/get_bot_qrcode') {
       res.end(JSON.stringify({ qrcode, qrcode_img_content: options.qrContent ?? 'https://example.test/qr.png' }));
       return;

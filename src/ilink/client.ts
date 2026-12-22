@@ -5,8 +5,10 @@ export interface LoginQr {
   qrcodeImgContent: string;
 }
 
+export type LoginState = 'waiting' | 'confirmed' | 'expired' | 'unknown';
+
 export interface LoginStatus {
-  status: string;
+  status: LoginState;
   botToken?: string;
   baseUrl?: string;
 }
@@ -22,23 +24,31 @@ export function ilinkHeaders(botToken?: string): Record<string, string> {
   return headers;
 }
 
+function normalizeBase(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '');
+}
+
+async function getJson<T>(url: string, label: string): Promise<T> {
+  const res = await fetch(url, { headers: ilinkHeaders() });
+  if (!res.ok) throw new Error(`${label}：HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
 export async function fetchLoginQr(baseUrl: string): Promise<LoginQr> {
-  const res = await fetch(`${baseUrl}/ilink/bot/get_bot_qrcode?bot_type=3`, { headers: ilinkHeaders() });
-  if (!res.ok) throw new Error(`获取登录二维码失败：HTTP ${res.status}`);
-  const body = (await res.json()) as { qrcode?: string; qrcode_img_content?: string };
+  const body = await getJson<{ qrcode?: string; qrcode_img_content?: string }>(
+    `${normalizeBase(baseUrl)}/ilink/bot/get_bot_qrcode?bot_type=3`,
+    '获取登录二维码失败',
+  );
   if (!body.qrcode) throw new Error('获取登录二维码失败：响应缺少 qrcode');
   return { qrcode: body.qrcode, qrcodeImgContent: body.qrcode_img_content ?? body.qrcode };
 }
 
 export async function pollLoginStatus(baseUrl: string, qrcode: string): Promise<LoginStatus> {
-  const res = await fetch(`${baseUrl}/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qrcode)}`, {
-    headers: ilinkHeaders(),
-  });
-  if (!res.ok) throw new Error(`轮询扫码状态失败：HTTP ${res.status}`);
-  const body = (await res.json()) as {
-    status?: string;
-    bot_token?: string;
-    baseurl?: string;
-  };
-  return { status: body.status ?? 'waiting', botToken: body.bot_token, baseUrl: body.baseurl };
+  const body = await getJson<{ status?: string; bot_token?: string; baseurl?: string }>(
+    `${normalizeBase(baseUrl)}/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qrcode)}`,
+    '轮询扫码状态失败',
+  );
+  const raw = body.status ?? 'waiting';
+  const status: LoginState = raw === 'waiting' || raw === 'confirmed' || raw === 'expired' ? raw : 'unknown';
+  return { status, botToken: body.bot_token, baseUrl: body.baseurl };
 }
