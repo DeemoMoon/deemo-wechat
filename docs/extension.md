@@ -19,13 +19,11 @@ pi -e ./src/extension/index.ts
 
 | 命令 | 作用 |
 |---|---|
-| `/wechat-login` | 扫码登录（已有凭证则直接绑定）；把当前 Pi 进程接到 Bot |
-| `/wechat-logout` | 断开通道并删除本机凭证（`token.json`）与状态（`state.json` / `config.json`） |
-| `/wechat-status` | 查看连接状态、Owner、状态目录、日志路径 |
+| `/wechat` | 打开微信连接面板：居中带边框弹窗，内含二维码登录、连接状态、退出登录（`L` 扫码/重新登录、`O` 退出登录后按 `Y` 确认、`R` 刷新、`Esc` 关闭） |
 | `/wechat-session` | 会话管理：`list` 列出会话、`switch <id|名称|路径>` 手动切换（也作模型会话工具的内部桥接命令） |
 
 
-`/wechat-login` 会在 TUI 里弹出二维码浮层；确认后自动开始长轮询。已登录状态下启动 Pi（`tui` 模式）会自动连接，无需每次输入命令。
+`/wechat` 打开面板：未登录时自动获取二维码并显示等待状态，扫码确认后自动切到“已连接”并开始长轮询；已登录时显示 Owner/会话/工作目录与连接状态。登录、退出、查看状态都在这个面板里完成（不再有 `/wechat-login`、`/wechat-logout`、`/wechat-status` 命令）。已登录状态下启动 Pi（`tui` 模式）仍会自动连接。
 
 ## 行为
 
@@ -34,8 +32,8 @@ pi -e ./src/extension/index.ts
 - 只有一个 Pi 进程能持有同一个 Bot（状态目录里的单实例锁）；第二个进程启动会提示占用。
 - 微信消息以用户消息进入当前会话（`deliverAs: "followUp"`）；Pi 忙时排队。
 - 回复期间显示 typing，先发 Ack“收到，处理中…”，完成后按 ~2000 字切块发回。
-- 微信消息与终端输入共用同一个 Session 历史；`/wechat-login` 后切换会话（`/new`、`/resume`）仍保持绑定（Pi 会重载扩展并重新取锁）。
-- 未登录 / token 失效时 `/wechat-login` 重新扫码；`iLink 拒绝请求` 会提示重新登录。
+- 微信消息与终端输入共用同一个 Session 历史；`/wechat` 登录后切换会话（`/new`、`/resume`）仍保持绑定（Pi 会重载扩展并重新取锁）。
+- 未登录 / token 失效时在 `/wechat` 面板按 `L` 重新扫码；`iLink 拒绝请求` 会提示错误，面板里可按 `L` 重试或 `O` 退出登录。
 - 非 TUI 模式（`-p`/`--mode json`）不会自动占用 Bot。
 
 ## 常驻后台（可选）

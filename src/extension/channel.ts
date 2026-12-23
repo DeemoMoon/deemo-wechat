@@ -235,7 +235,7 @@ export class WechatChannel {
             await sleep(SESSION_PAUSE_MS, this.stopController.signal);
             continue;
           }
-          throw new Error(`${errorMessage(error)}；请重新运行 /wechat-login`);
+          throw new Error(`${errorMessage(error)}；请打开 /wechat 按 L 重新登录`);
         }
         const delay = Math.min(DEFAULT_RETRY_MAX_MS, DEFAULT_RETRY_BASE_MS * 2 ** retryAttempt);
         retryAttempt = Math.min(retryAttempt + 1, 30);
@@ -313,7 +313,7 @@ export class WechatChannel {
               `发送 Outbound 失败：to=${pending.item.message.fromUserId}，chunk=${pending.index + 1}/${pending.chunks.length}，${errorMessage(error)}`,
             );
             if (error instanceof IlinkApiError) {
-              await this.handleFatal(new Error(`发送 Outbound 被拒绝：${errorMessage(error)}；请重新运行 /wechat-login`));
+              await this.handleFatal(new Error(`发送 Outbound 被拒绝：${errorMessage(error)}；请打开 /wechat 按 L 重新登录`));
               return;
             }
             pending.attempt += 1;
@@ -537,7 +537,7 @@ export class WechatChannel {
       this.current = undefined;
       if (this.stopController.signal.aborted) return;
       if (error instanceof IlinkApiError) {
-        await this.handleFatal(new Error(`发送 Outbound 被拒绝：${errorMessage(error)}；请重新运行 /wechat-login`));
+        await this.handleFatal(new Error(`发送 Outbound 被拒绝：${errorMessage(error)}；请打开 /wechat 按 L 重新登录`));
         return;
       }
       this.log(

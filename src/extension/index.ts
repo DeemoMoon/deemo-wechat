@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Type } from 'typebox';
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { createWechatSendTool } from '../bridge/push-tool.ts';
 import { login } from '../ilink/login.ts';
 import { createFileLogger, type FileLogger } from '../log.ts';
@@ -10,6 +10,7 @@ import { removePrivateJson } from '../state/private-json.ts';
 import { defaultStateDir, loadCredentials } from '../state/token-store.ts';
 import { errorMessage } from '../util.ts';
 import { WechatChannel, type ChannelStatus } from './channel.ts';
+import { PANEL_WIDTH, WechatPanel, type PanelPhase, type WechatPanelActions, type WechatPanelState } from './panel.ts';
 import { SessionBridge } from './session-bridge.ts';
 import { createSessionFile, formatSessionList, listSessions, resolveSession, type SessionInfo } from './sessions.ts';
 
@@ -37,23 +38,6 @@ function assistantText(message: { role?: string; content?: unknown }): string | 
   return text.length > 0 ? text : undefined;
 }
 
-class QrOverlay {
-  focused = false;
-  private readonly lines: string[];
-  private readonly onDismiss: () => void;
-  constructor(lines: string[], onDismiss: () => void) {
-    this.lines = lines;
-    this.onDismiss = onDismiss;
-  }
-  handleInput(data: string): void {
-    if (data === '\u001b' || data === '\r' || data === '\n') this.onDismiss();
-  }
-  render(_width: number): string[] {
-    return this.lines;
-  }
-  invalidate(): void {}
-}
-
 export default function wechatIlinkExtension(pi: ExtensionAPI) {
   const stateDir = defaultStateDir();
   let fileLog: FileLogger | undefined;
@@ -72,8 +56,12 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   let pendingInjectionText: string | undefined;
   let activeRunIsChannel = false;
   let activeCtx: ExtensionContext | undefined;
-  let loginInProgress = false;
+  let loginSeq = 0;
   let loginAbort: AbortController | undefined;
+  let panelView: WechatPanel | undefined;
+  let panelState: WechatPanelState | undefined;
+  let panelRefreshTimer: ReturnType<typeof setInterval> | undefined;
+  let closePanelOverlay: (() => void) | undefined;
   const sessionBridge = new SessionBridge();
 
   const notify = (message: string, type: 'info' | 'warning' | 'error' = 'info') => {
@@ -108,7 +96,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     }
     const credentials = loadCredentials(stateDir);
     if (!credentials) {
-      ctx.ui.notify('尚未登录：先运行 /wechat-login 扫码绑定', 'warning');
+      ctx.ui.notify('尚未登录：运行 /wechat 打开面板扫码绑定', 'warning');
       return;
     }
     const generation = channelGeneration;
@@ -134,6 +122,19 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       },
       onStatus: (nextStatus) => {
         status = nextStatus;
+        if (panelState) {
+          panelState.status = nextStatus;
+          if (nextStatus.active) {
+            panelState.phase = 'connected';
+            panelState.errorText = undefined;
+            panelState.ownerUserId = nextStatus.ownerUserId;
+            panelState.hasCredentials = true;
+          } else if (nextStatus.detail.startsWith('错误')) {
+            panelState.phase = 'error';
+            panelState.errorText = nextStatus.detail.replace(/^错误：/, '');
+          }
+          panelView?.requestRender();
+        }
         if (!nextStatus.active && nextStatus.detail.startsWith('错误')) {
           notify(nextStatus.detail, 'error');
         }
@@ -161,101 +162,223 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     await task;
   };
 
-  const runLogin = async (ctx: ExtensionCommandContext) => {
-    if (loginInProgress) throw new Error('登录已在进行中');
-    loginInProgress = true;
-    activeCtx = ctx;
+  const clearPanelRefreshTimer = (): void => {
+    if (panelRefreshTimer) {
+      clearInterval(panelRefreshTimer);
+      panelRefreshTimer = undefined;
+    }
+  };
+
+  const currentSessionLabel = (ctx: ExtensionContext): string => {
+    try {
+      const manager = ctx.sessionManager;
+      const name = typeof (manager as any).getSessionName === 'function' ? (manager as any).getSessionName() : undefined;
+      const id = String(typeof manager.getSessionId === 'function' ? manager.getSessionId() : '').slice(0, 8);
+      return name ? `${name}（${id || '当前'}）` : id || '当前会话';
+    } catch {
+      return '当前会话';
+    }
+  };
+
+  const syncPanelPhaseFromStatus = (ctx: ExtensionContext): void => {
+    if (!panelState) return;
+    const creds = loadCredentials(stateDir);
+    const current = channel?.status() ?? status;
+    panelState.status = current;
+    panelState.hasCredentials = Boolean(creds);
+    panelState.ownerUserId = current.ownerUserId;
+    panelState.sessionLabel = currentSessionLabel(ctx);
+    panelState.cwd = ctx.cwd;
+    if (channel?.status().active) {
+      panelState.phase = 'connected';
+      panelState.errorText = undefined;
+    } else if (current.detail.startsWith('错误')) {
+      panelState.phase = 'error';
+      panelState.errorText = current.detail.replace(/^错误：/, '');
+    } else if (!creds) {
+      panelState.phase = 'logged-out';
+    } else if (panelState.phase !== 'login' && panelState.phase !== 'login-loading' && panelState.phase !== 'confirm-logout') {
+      panelState.phase = 'error';
+      panelState.errorText = current.detail && current.detail !== '未激活' ? current.detail : '通道未启动（可能被其他 Pi 实例占用）';
+    }
+    panelView?.requestRender();
+  };
+
+  const beginLogin = async (ctx: ExtensionContext): Promise<void> => {
+    const seq = (loginSeq += 1);
+    loginAbort?.abort();
     const abort = new AbortController();
     loginAbort = abort;
-    let closeOverlay: (() => void) | undefined;
-    let overlayDone: Promise<unknown> | undefined;
+    clearPanelRefreshTimer();
+    if (channel) await stopChannel();
+    if (!panelState) return;
+    panelState.phase = 'login-loading';
+    panelState.qrLines = undefined;
+    panelState.loginError = undefined;
+    panelState.loginStartedAt = undefined;
+    panelState.errorText = undefined;
+    panelView?.requestRender();
+    panelRefreshTimer = setInterval(() => {
+      if (panelState?.phase === 'login') panelView?.requestRender();
+    }, 1000);
+    panelRefreshTimer.unref?.();
     try {
-      const loginPromise = login({
+      await login({
         baseUrl: process.env.WECHAT_ILINK_BASE_URL ?? DEFAULT_BASE_URL,
         stateDir,
         log,
         signal: abort.signal,
         displayQr: (content) => {
-          const lines = renderQrLines(content);
-          if (ctx.hasUI) {
-            overlayDone = ctx.ui.custom<void>(
-              (_tui, _theme, _kb, done) => {
-                closeOverlay = () => done(undefined);
-                return new QrOverlay([...lines, '', '扫码确认后自动关闭（Esc 取消）'], () => {
-                  abort.abort();
-                  done(undefined);
-                });
-              },
-              { overlay: true },
-            );
-          } else {
-            console.error(lines.join('\n'));
-          }
+          if (seq !== loginSeq || !panelState) return;
+          panelState.qrLines = renderQrLines(content);
+          panelState.phase = 'login';
+          panelState.loginStartedAt = Date.now();
+          panelState.loginError = undefined;
+          panelView?.requestRender();
         },
       });
-      try {
-        return await loginPromise;
-      } finally {
-        closeOverlay?.();
-        await overlayDone?.catch((error) => log(`关闭二维码浮层失败：${errorMessage(error)}`));
-      }
+      if (seq !== loginSeq || !panelState) return;
+      await startChannel(ctx);
+      syncPanelPhaseFromStatus(ctx);
+    } catch (error) {
+      if (seq !== loginSeq || abort.signal.aborted || !panelState) return;
+      panelState.phase = 'login';
+      panelState.loginError = errorMessage(error);
+      panelView?.requestRender();
     } finally {
-      if (loginAbort === abort) loginAbort = undefined;
-      loginInProgress = false;
+      if (seq === loginSeq) {
+        clearPanelRefreshTimer();
+        if (loginAbort === abort) loginAbort = undefined;
+      }
     }
   };
 
-  pi.registerCommand('wechat-login', {
-    description: '扫码登录微信 iLink Bot，并把当前 Pi 会话绑定为微信会话',
-    handler: async (_args, ctx) => {
-      activeCtx = ctx;
-      if (channel?.status().active) {
-        ctx.ui.notify(`微信通道已连接（Owner: ${status.ownerUserId ?? '待认领'}）`, 'info');
+  const doLogout = async (ctx: ExtensionContext): Promise<void> => {
+    loginSeq += 1;
+    loginAbort?.abort();
+    loginAbort = undefined;
+    clearPanelRefreshTimer();
+    await stopChannel();
+    sessionBridge.clear();
+    for (const name of ['token.json', 'state.json', 'config.json']) {
+      removePrivateJson(stateDir, name);
+    }
+    status = { active: false, detail: '未登录' };
+    if (panelState) {
+      panelState.phase = 'logged-out';
+      panelState.hasCredentials = false;
+      panelState.qrLines = undefined;
+      panelState.loginError = undefined;
+      panelState.errorText = undefined;
+      panelState.ownerUserId = undefined;
+      panelState.previousPhase = undefined;
+      panelState.status = status;
+      panelView?.requestRender();
+    }
+    log('已退出登录并清除本机凭证与状态');
+  };
+
+  const openWechatPanel = async (ctx: ExtensionContext): Promise<void> => {
+    activeCtx = ctx;
+    if (ctx.mode !== 'tui' || !ctx.hasUI) {
+      const current = channel?.status() ?? status;
+      ctx.ui.notify(`微信：${current.active ? '已连接' : current.detail}（Owner: ${current.ownerUserId ?? '待认领'}）`, 'info');
+      return;
+    }
+    if (panelView) return;
+    const currentStatus = channel?.status() ?? status;
+    const initialPhase: PanelPhase = currentStatus.active
+      ? 'connected'
+      : currentStatus.detail.startsWith('错误')
+        ? 'error'
+        : 'logged-out';
+    const state: WechatPanelState = {
+      phase: initialPhase,
+      status: currentStatus,
+      hasCredentials: Boolean(loadCredentials(stateDir)),
+      ownerUserId: currentStatus.ownerUserId,
+      errorText: currentStatus.detail.startsWith('错误') ? currentStatus.detail.replace(/^错误：/, '') : undefined,
+      sessionLabel: currentSessionLabel(ctx),
+      cwd: ctx.cwd,
+    };
+    panelState = state;
+    const actions: WechatPanelActions = {
+      login: () => {
+        void beginLogin(ctx);
+      },
+      refresh: () => {
+        void (async () => {
+          if (!panelState) return;
+          const creds = loadCredentials(stateDir);
+          if (creds && !channel?.status().active && !loginAbort) await startChannel(ctx);
+          syncPanelPhaseFromStatus(ctx);
+        })();
+      },
+      askLogout: () => {
+        if (!panelState) return;
+        if (!loadCredentials(stateDir) && !channel) return;
+        panelState.previousPhase = panelState.phase === 'confirm-logout' ? panelState.previousPhase : panelState.phase;
+        panelState.phase = 'confirm-logout';
+        panelView?.requestRender();
+      },
+      confirmLogout: () => {
+        void doLogout(ctx);
+      },
+      cancelConfirm: () => {
+        if (!panelState) return;
+        panelState.phase = panelState.previousPhase ?? 'connected';
+        panelState.previousPhase = undefined;
+        panelView?.requestRender();
+      },
+      close: () => {
+        loginSeq += 1;
+        loginAbort?.abort();
+        clearPanelRefreshTimer();
+        closePanelOverlay?.();
+      },
+    };
+    const viewPromise = ctx.ui.custom(
+      (tui, theme, _kb, done) => {
+        closePanelOverlay = () => done(undefined);
+        const view = new WechatPanel(tui, theme, state, actions);
+        panelView = view;
+        return view;
+      },
+      {
+        overlay: true,
+        overlayOptions: () => ({
+          width: PANEL_WIDTH,
+          maxHeight: 42,
+          row: '50%' as const,
+          offsetY: -2,
+          margin: { top: 1, bottom: 1, left: 1, right: 1 },
+        }),
+      },
+    );
+    void (async () => {
+      if (!panelState) return;
+      const creds = loadCredentials(stateDir);
+      if (!creds) {
+        await beginLogin(ctx);
         return;
       }
-      const existing = loadCredentials(stateDir);
-      const needsRelogin = Boolean(existing) && !status.active && status.detail.startsWith('错误');
-      if (!existing || needsRelogin) {
-        try {
-          ctx.ui.notify('正在获取登录二维码…', 'info');
-          await runLogin(ctx);
-        } catch (error) {
-          ctx.ui.notify(`登录失败：${errorMessage(error)}`, 'error');
-          return;
-        }
-      }
-      await startChannel(ctx);
-      if (channel?.status().active) {
-        ctx.ui.notify('微信已绑定：之后的微信消息会进入当前 Pi 会话；当前会话的回复会发回微信', 'info');
-      }
-    },
-  });
+      if (!channel?.status().active) await startChannel(ctx);
+      syncPanelPhaseFromStatus(ctx);
+    })();
+    try {
+      await viewPromise;
+    } finally {
+      closePanelOverlay = undefined;
+      panelView = undefined;
+      panelState = undefined;
+      clearPanelRefreshTimer();
+    }
+  };
 
-  pi.registerCommand('wechat-logout', {
-    description: '断开微信通道并删除本机 Bot 凭证与状态',
+  pi.registerCommand('wechat', {
+    description: '打开微信连接面板：扫码登录、连接状态、退出登录',
     handler: async (_args, ctx) => {
-      loginAbort?.abort();
-      await stopChannel();
-      sessionBridge.clear();
-      for (const name of ['token.json', 'state.json', 'config.json']) {
-        removePrivateJson(stateDir, name);
-      }
-      ctx.ui.notify('微信通道已断开，本机凭证与状态已清除；下次需要重新 /wechat-login 扫码', 'info');
-    },
-  });
-
-  pi.registerCommand('wechat-status', {
-    description: '查看微信通道状态',
-    handler: async (_args, ctx) => {
-      const creds = loadCredentials(stateDir);
-      const lines = [
-        `状态：${status.active ? '已连接' : status.detail}`,
-        `Owner：${status.ownerUserId ?? '待认领'}`,
-        `凭证：${creds ? '已保存' : '未登录'}`,
-        `状态目录：${stateDir}`,
-        `日志：${process.env.WECHAT_ILINK_LOG_FILE ?? join(stateDir, 'wechat-ilink.log')}`,
-      ];
-      ctx.ui.notify(lines.join('\n'), 'info');
+      await openWechatPanel(ctx);
     },
   });
 
@@ -392,7 +515,12 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
 
   pi.on('session_shutdown', async () => {
     disposed = true;
+    loginSeq += 1;
     loginAbort?.abort();
+    clearPanelRefreshTimer();
+    closePanelOverlay = undefined;
+    panelView = undefined;
+    panelState = undefined;
     sessionBridge.clear();
     pendingInjectionText = undefined;
     activeRunIsChannel = false;
