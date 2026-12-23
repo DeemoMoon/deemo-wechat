@@ -139,7 +139,7 @@ test('pnpm ilink:push CLI exits non-zero with a re-login hint when credentials a
   try {
     const result = await runPush(stateDir, ['hello']);
     assert.notEqual(result.code, 0);
-    assert.match(result.stderr, /pnpm ilink:login/);
+    assert.match(result.stderr, /wechat-login/);
   } finally {
     // no fake server needed
   }

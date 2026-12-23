@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { defaultStateDir } from '../state/token-store.ts';
 
 export interface SessionInfo {
   id: string;
@@ -13,8 +12,9 @@ export interface SessionInfo {
 }
 
 function defaultRoots(): string[] {
+  if (process.env.PI_CODING_AGENT_SESSION_DIR) return [process.env.PI_CODING_AGENT_SESSION_DIR];
   const agentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent');
-  return [join(agentDir, 'sessions'), join(defaultStateDir(), 'sessions')];
+  return [join(agentDir, 'sessions')];
 }
 
 function walkJsonl(dir: string, out: string[] = []): string[] {
@@ -118,7 +118,7 @@ export function createSessionFile(options: { cwd: string; name?: string; session
   if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
     throw new Error(`工作目录不存在或不是目录：${cwd}`);
   }
-  const manager = SessionManager.create(cwd, options.sessionDir);
+  const manager = SessionManager.create(cwd, options.sessionDir ?? process.env.PI_CODING_AGENT_SESSION_DIR);
   const path = manager.newSession();
   if (!path) throw new Error('无法创建会话文件');
   if (options.name) manager.appendSessionInfo(options.name);

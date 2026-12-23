@@ -4,8 +4,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "ilink:login": "node src/cli/login.ts",
-    "ilink:start": "node src/cli/start.ts",
     "ilink:push": "node src/cli/push.ts",
     "ilink:logs": "node src/cli/logs.ts",
     "check": "tsc --noEmit && node --test test/*.test.ts",

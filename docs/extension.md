@@ -46,8 +46,5 @@ tmux new-session -d -s pi 'cd /home/sunqiulei && pi'
 # 需要开机自启时写 systemd --user unit，ExecStart 用 tmux 命令即可
 ```
 
-日志在 `~/.pi/agent/wechat-ilink/wechat-ilink.log`（或 `WECHAT_ILINK_LOG_FILE` 覆盖）。
+日志在 `~/.pi/agent/wechat-ilink/wechat-ilink.log`（或 `WECHAT_ILINK_LOG_FILE` 覆盖；`pnpm ilink:logs` 查看尾部）。
 
-## 与独立守护进程的关系
-
-`pnpm ilink:start` 的 SDK 守护进程仍保留（headless 模式），但它与扩展**互斥**：同一个 Bot 只能有一个长轮询者。用扩展前请先停掉守护进程。

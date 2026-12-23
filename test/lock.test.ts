@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acquireLock, releaseLock } from '../src/state/lock.ts';
 
-test('only one daemon instance can hold the lock at a time', () => {
+test('only one channel instance can hold the lock at a time', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
   acquireLock(dir);
   try {

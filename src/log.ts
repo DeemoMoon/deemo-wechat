@@ -1,10 +1,11 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { defaultStateDir } from './state/token-store.ts';
 
 export const MAX_LOG_BYTES = 1_000_000;
 
-export function projectLogFile(): string {
-  return process.env.WECHAT_ILINK_LOG_FILE ?? join(process.cwd(), 'logs', 'wechat-ilink.log');
+export function defaultLogFile(): string {
+  return process.env.WECHAT_ILINK_LOG_FILE ?? join(defaultStateDir(), 'wechat-ilink.log');
 }
 
 export interface FileLogger {
@@ -12,7 +13,7 @@ export interface FileLogger {
   path: string;
 }
 
-export function createFileLogger(file: string = projectLogFile(), maxBytes: number = MAX_LOG_BYTES): FileLogger {
+export function createFileLogger(file: string = defaultLogFile(), maxBytes: number = MAX_LOG_BYTES): FileLogger {
   const dir = dirname(file);
   const logger = ((message: string) => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
