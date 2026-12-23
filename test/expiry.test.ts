@@ -37,8 +37,8 @@ test('shouldSendReminder enforces window, silence, expiry and one-shot per token
   const updatedIso = new Date(updated).toISOString();
   assert.equal(shouldSendReminder(updatedIso, local(15, 17, 59), undefined), false);
   assert.equal(shouldSendReminder(updatedIso, local(15, 18, 0), undefined), true);
-  assert.equal(shouldSendReminder(updatedIso, local(15, 18, 0) + 30_000, undefined), true);
-  assert.equal(shouldSendReminder(updatedIso, local(15, 18, 1), undefined), false);
+  assert.equal(shouldSendReminder(updatedIso, local(15, 18, 0) + 999, undefined), true);
+  assert.equal(shouldSendReminder(updatedIso, local(15, 18, 0) + 30_000, undefined), false);
   assert.equal(shouldSendReminder(updatedIso, local(15, 19, 0), undefined), false);
   assert.equal(shouldSendReminder(updatedIso, local(15, 18, 0), updatedIso), false);
   // expiry: updated 06:00 day 15 -> expires 06:00 day 16, and 06:00 is outside window anyway

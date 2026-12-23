@@ -19,6 +19,7 @@ import {
   REFRESH_CONFIRM_TEXT,
   SESSION_WINDOW_MS,
   formatRemaining,
+  nextReminderAt,
   reminderText,
   shouldSendReminder,
 } from './expiry.ts';
@@ -77,8 +78,11 @@ export class WechatChannel {
   private loopPromise?: Promise<void>;
   private pumpPromise?: Promise<void>;
   private pumpTimer?: ReturnType<typeof setTimeout>;
-  private reminderTimer?: ReturnType<typeof setInterval>;
+  private reminderTimer?: ReturnType<typeof setTimeout>;
   private reminderBusy = false;
+  private reminderTask?: Promise<void>;
+  private typingActive = false;
+  private typingTask?: Promise<void>;
   private typingTimer?: ReturnType<typeof setTimeout>;
   private typingTickets = new Map<string, { ticket: string; fetchedAt: number }>();
   private config: BotConfig = {};
@@ -130,7 +134,7 @@ export class WechatChannel {
       throw error;
     }
     this.active = true;
-    this.detail = '已连接，等待 Inbound';
+    this.detail = '已连接，等待新消息';
     this.emitStatus();
     this.log(`微信通道已启动（${this.options.baseUrl}）`);
     this.startReminderTimer();
@@ -143,7 +147,7 @@ export class WechatChannel {
     this.current = undefined;
     this.pendingReply = undefined;
     this.ledger?.clear();
-    await Promise.allSettled([this.loopPromise, this.pumpPromise]);
+    await Promise.allSettled([this.loopPromise, this.pumpPromise, this.reminderTask, this.typingTask]);
     try {
       await this.store?.close();
     } catch (error) {
@@ -165,6 +169,7 @@ export class WechatChannel {
   }
 
   private clearTypingTimer(): void {
+    this.typingActive = false;
     if (this.typingTimer) {
       clearTimeout(this.typingTimer);
       this.typingTimer = undefined;
@@ -178,7 +183,7 @@ export class WechatChannel {
       this.pumpTimer = undefined;
     }
     if (this.reminderTimer) {
-      clearInterval(this.reminderTimer);
+      clearTimeout(this.reminderTimer);
       this.reminderTimer = undefined;
     }
   }
@@ -188,15 +193,45 @@ export class WechatChannel {
   }
 
   private startReminderTimer(): void {
-    if (this.reminderTimer) return;
-    const tick = this.options.reminderTickMs ?? 60_000;
-    this.reminderTimer = setInterval(() => void this.maybeSendReminder(), tick);
+    this.runReminderCheck();
+  }
+
+  private runReminderCheck(): void {
+    if (this.reminderBusy || this.stopController.signal.aborted) return;
+    this.reminderBusy = true;
+    const task = this.maybeSendReminder()
+      .catch((error) => this.log(`到期提醒检查失败：${errorMessage(error)}`))
+      .finally(() => {
+        if (this.reminderTask === task) {
+          this.reminderBusy = false;
+          this.reminderTask = undefined;
+        }
+        this.scheduleReminderTick();
+      });
+    this.reminderTask = task;
+  }
+
+  private scheduleReminderTick(): void {
+    if (this.stopController.signal.aborted || this.reminderTimer) return;
+    let delay = this.options.reminderTickMs ?? 60_000;
+    const owner = this.config.owner_user_id;
+    const record = owner ? this.store?.getContextToken(owner) : undefined;
+    if (record) {
+      const due = nextReminderAt(Date.parse(record.updated_at));
+      const untilDue = due - this.nowMs();
+      if (untilDue > 0 && untilDue < delay) delay = Math.max(1, untilDue);
+    }
+    this.reminderTimer = setTimeout(() => {
+      this.reminderTimer = undefined;
+      this.runReminderCheck();
+    }, delay);
     this.reminderTimer.unref?.();
-    void this.maybeSendReminder();
   }
 
   private async maybeSendReminder(): Promise<void> {
-    if (this.reminderBusy || this.stopController.signal.aborted || !this.store) return;
+    if (this.stopController.signal.aborted || !this.store) return;
+    if (this.current || this.pendingReply || this.pumping || this.options.host.isBusy()) return;
+    if (this.ledger && this.ledger.queueLength > 0) return;
     const owner = this.config.owner_user_id;
     if (!owner) return;
     const record = this.store.getContextToken(owner);
@@ -205,9 +240,9 @@ export class WechatChannel {
     if (reminder?.awaiting_refresh) return;
     const now = this.nowMs();
     if (!shouldSendReminder(record.updated_at, now, reminder?.reminded_for)) return;
-    this.reminderBusy = true;
+    const updatedAt = record.updated_at;
     try {
-      const remaining = Date.parse(record.updated_at) + SESSION_WINDOW_MS - now;
+      const remaining = Date.parse(updatedAt) + SESSION_WINDOW_MS - now;
       const text = reminderText(remaining);
       await sendMessage(
         this.options.baseUrl,
@@ -215,20 +250,22 @@ export class WechatChannel {
         { toUserId: owner, text, contextToken: record.context_token },
         { signal: this.stopController.signal },
       );
+      if (this.stopController.signal.aborted) return;
+      if (this.current || this.pendingReply || this.pumping || (this.ledger?.queueLength ?? 0) > 0 || this.options.host.isBusy()) {
+        this.log(`到期提醒已发送但期间有新 Inbound/任务，忽略标记：to=${owner}`);
+        return;
+      }
+      const latest = this.store.getContextToken(owner);
+      if (!latest || latest.updated_at !== updatedAt || this.store.reminder?.awaiting_refresh) {
+        this.log(`到期提醒已发送但 Context Token 已变化，忽略标记：to=${owner}`);
+        return;
+      }
       this.log(`发出到期提醒：to=${owner}，剩余=${formatRemaining(remaining)}，长度=${text.length}`);
-      this.store.markReminderSent(record.updated_at);
+      this.store.markReminderSent(updatedAt);
       await this.flushStore();
     } catch (error) {
       if (this.stopController.signal.aborted) return;
-      if (error instanceof IlinkApiError) {
-        await this.handleFatal(
-          new Error(`发送到期提醒被拒绝：${errorMessage(error)}；请打开 /wechat 按 L 重新登录`),
-        );
-        return;
-      }
       this.log(`发送到期提醒失败：to=${owner}，${errorMessage(error)}`);
-    } finally {
-      this.reminderBusy = false;
     }
   }
 
@@ -245,6 +282,7 @@ export class WechatChannel {
     this.currentTypingTicket = undefined;
     this.log(`微信通道异常：${errorMessage(error)}`);
     this.stopController.abort();
+    await Promise.allSettled([this.reminderTask, this.typingTask]);
     try {
       await this.store?.close();
     } catch (flushError) {
@@ -316,7 +354,7 @@ export class WechatChannel {
           continue;
         }
         emptyStreak = 0;
-        this.detail = '已连接，处理 Inbound';
+        this.detail = '已连接，处理新消息';
         this.emitStatus();
         this.schedulePump();
       } else {
@@ -385,7 +423,7 @@ export class WechatChannel {
             const baseDelay = this.options.retryDelayMs ?? DEFAULT_RETRY_BASE_MS;
             const delay = Math.min(DEFAULT_RETRY_MAX_MS, baseDelay * 2 ** Math.min(pending.attempt - 1, 5));
             pending.retryAt = Date.now() + delay;
-            this.detail = '已连接，等待重试 Outbound';
+            this.detail = '已连接，等待重试发送';
             this.emitStatus();
             this.schedulePump(delay);
             return;
@@ -394,7 +432,7 @@ export class WechatChannel {
           this.pendingReply = undefined;
           ledger.complete(item);
           await this.flushStore();
-          this.detail = '已连接，等待 Inbound';
+          this.detail = '已连接，等待新消息';
           this.emitStatus();
         }
 
@@ -442,20 +480,34 @@ export class WechatChannel {
           if (store.reminder?.awaiting_refresh) {
             store.recordContextToken(message.fromUserId, message.contextToken, item.receivedAt);
             store.clearReminder();
-            this.log(`收到刷新会话的回复：from=${message.fromUserId}，已消费且不转发 Pi`);
+            ledger.complete(item);
+            await this.flushStore();
+            this.log(`收到续期 Inbound：from=${message.fromUserId}，已消费且不转发 Pi`);
+            this.detail = '已连接，等待新消息';
+            this.emitStatus();
             try {
               await this.outbound(item, REFRESH_CONFIRM_TEXT);
+              this.log(`发出续期确认：to=${message.fromUserId}，长度=${REFRESH_CONFIRM_TEXT.length}`);
             } catch (error) {
+              if (this.stopController.signal.aborted) return;
+              this.log(`发送续期确认失败：to=${message.fromUserId}，${errorMessage(error)}`);
               if (error instanceof IlinkApiError) {
                 await this.handleFatal(
                   new Error(`发送续期确认被拒绝：${errorMessage(error)}；请打开 /wechat 按 L 重新登录`),
                 );
                 return;
               }
-              this.log(`发送续期确认失败：to=${message.fromUserId}，${errorMessage(error)}`);
+              const retryDelay = this.options.retryDelayMs ?? DEFAULT_RETRY_BASE_MS;
+              this.pendingReply = {
+                item,
+                chunks: [REFRESH_CONFIRM_TEXT],
+                index: 0,
+                attempt: 1,
+                retryAt: Date.now() + retryDelay,
+              };
+              this.schedulePump(retryDelay);
+              break;
             }
-            ledger.complete(item);
-            await this.flushStore();
             continue;
           }
           store.recordContextToken(message.fromUserId, message.contextToken, item.receivedAt);
@@ -483,8 +535,12 @@ export class WechatChannel {
       } finally {
         this.pumping = false;
       }
-      if (!this.current && !this.pendingReply && !this.stopController.signal.aborted && this.ledger?.queueLength) {
-        this.schedulePump();
+      if (!this.current && !this.stopController.signal.aborted) {
+        if (this.pendingReply) {
+          this.schedulePump(Math.max(1, this.pendingReply.retryAt - Date.now()));
+        } else if (this.ledger?.queueLength) {
+          this.schedulePump();
+        }
       }
     })();
     this.pumpPromise = run;
@@ -498,7 +554,7 @@ export class WechatChannel {
     if (this.stopController.signal.aborted) return;
     this.log(`发送 Outbound 失败：to=${item.message.fromUserId}，${errorMessage(error)}`);
     const delay = this.ledger!.fail(item);
-    this.detail = '已连接，等待重试 Outbound';
+    this.detail = '已连接，等待重试发送';
     this.emitStatus();
     this.schedulePump(delay);
   }
@@ -548,24 +604,28 @@ export class WechatChannel {
 
   private startTypingRefresh(): void {
     this.clearTypingTimer();
-    const tick = async () => {
+    this.typingActive = true;
+    const run = async () => {
       if (this.stopController.signal.aborted || !this.current) return;
       const message = this.current.message;
       if (!this.currentTypingTicket && message.contextToken) {
         this.currentTypingTicket = await this.getTypingTicket(message.fromUserId, message.contextToken);
       }
-      await this.sendTypingStatus(TYPING_STATUS_START);
       if (this.stopController.signal.aborted || !this.current) return;
-      this.typingTimer = setTimeout(() => void tick(), TYPING_REFRESH_MS);
+      await this.sendTypingStatus(TYPING_STATUS_START);
+      if (!this.typingActive || this.stopController.signal.aborted || !this.current) return;
+      this.typingTimer = setTimeout(() => {
+        const task = run();
+        this.typingTask = task;
+      }, TYPING_REFRESH_MS);
       this.typingTimer.unref?.();
     };
-    void tick();
+    const task = run();
+    this.typingTask = task;
   }
 
   private async startTurn(item: LedgerItem, text: string): Promise<void> {
     const message = item.message;
-    this.currentTypingTicket = await this.getTypingTicket(message.fromUserId, message.contextToken!);
-    if (this.stopController.signal.aborted) return;
     this.startTypingRefresh();
     try {
       await this.outbound(item, ACK_TEXT);
@@ -577,13 +637,14 @@ export class WechatChannel {
       await sleep(25, this.stopController.signal);
     }
     if (this.stopController.signal.aborted) return;
-    this.detail = '等待 Pi 处理 Inbound';
+    this.detail = '等待 Pi 处理消息';
     this.emitStatus();
     try {
       this.options.host.injectInbound(text);
     } catch (error) {
       this.log(`注入 Pi 会话失败：from=${message.fromUserId}，${errorMessage(error)}`);
       this.clearTypingTimer();
+      await this.typingTask?.catch(() => {});
       await this.sendTypingStatus(TYPING_STATUS_STOP);
       this.currentTypingTicket = undefined;
       try {
@@ -606,6 +667,7 @@ export class WechatChannel {
       return;
     }
     this.clearTypingTimer();
+    await this.typingTask?.catch(() => {});
     await this.sendTypingStatus(TYPING_STATUS_STOP);
     this.currentTypingTicket = undefined;
     const hasText = Boolean(finalText?.trim());
@@ -629,7 +691,7 @@ export class WechatChannel {
       );
       const retryDelay = this.options.retryDelayMs ?? DEFAULT_RETRY_BASE_MS;
       this.pendingReply = { item, chunks, index, attempt: 1, retryAt: Date.now() + retryDelay };
-      this.detail = '已连接，等待重试 Outbound';
+      this.detail = '已连接，等待重试发送';
       this.emitStatus();
       this.schedulePump(retryDelay);
       return;
@@ -637,7 +699,7 @@ export class WechatChannel {
     this.current = undefined;
     this.ledger!.complete(item);
     await this.flushStore();
-    this.detail = '已连接，等待 Inbound';
+    this.detail = '已连接，等待新消息';
     this.emitStatus();
     this.schedulePump();
   }
@@ -648,6 +710,7 @@ export class WechatChannel {
   }
 
   onAgentStart(): void {
+    if (!this.active) return;
     this.detail = 'Pi 处理中';
     this.emitStatus();
   }

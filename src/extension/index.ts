@@ -49,7 +49,8 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
 
   let channel: WechatChannel | undefined;
   let channelGeneration = 0;
-  let startTask: Promise<void> | undefined;
+  let startTask: Promise<boolean> | undefined;
+  let lastStartError: string | undefined;
   let disposed = false;
   let status: ChannelStatus = { active: false, detail: '未激活' };
   let busy = false;
@@ -84,12 +85,12 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     if (current) await current.stop();
   };
 
-  const startChannel = async (ctx: ExtensionContext): Promise<void> => {
+  const startChannel = async (ctx: ExtensionContext): Promise<boolean> => {
     activeCtx = ctx;
-    if (startTask) await startTask.catch(() => {});
+    if (startTask) await startTask.catch(() => false);
     if (channel?.status().active) {
       ctx.ui.notify(`微信通道已连接（Owner: ${status.ownerUserId ?? '待认领'}）`, 'info');
-      return;
+      return true;
     }
     if (channel) {
       await stopChannel();
@@ -97,8 +98,9 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     }
     const credentials = loadCredentials(stateDir);
     if (!credentials) {
-      ctx.ui.notify('尚未登录：运行 /wechat 打开面板扫码绑定', 'warning');
-      return;
+      lastStartError = '尚未登录：运行 /wechat 打开面板扫码绑定';
+      ctx.ui.notify(lastStartError, 'warning');
+      return false;
     }
     const generation = channelGeneration;
     const next = new WechatChannel({
@@ -125,14 +127,23 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
         status = nextStatus;
         if (panelState) {
           panelState.status = nextStatus;
+          const phaseLocked =
+            panelState.phase === 'confirm-logout' ||
+            panelState.phase === 'login' ||
+            panelState.phase === 'login-loading';
           if (nextStatus.active) {
-            panelState.phase = 'connected';
-            panelState.errorText = undefined;
-            panelState.ownerUserId = nextStatus.ownerUserId;
             panelState.hasCredentials = true;
+            panelState.ownerUserId = nextStatus.ownerUserId ?? panelState.ownerUserId;
+            panelState.pushWindow = formatPushWindow(nextStatus.ownerUserId);
+            if (!phaseLocked) {
+              panelState.phase = 'connected';
+              panelState.errorText = undefined;
+            }
           } else if (nextStatus.detail.startsWith('错误')) {
-            panelState.phase = 'error';
-            panelState.errorText = nextStatus.detail.replace(/^错误：/, '');
+            if (!phaseLocked) {
+              panelState.phase = 'error';
+              panelState.errorText = nextStatus.detail.replace(/^错误：/, '');
+            }
           }
           panelView?.requestRender();
         }
@@ -141,26 +152,30 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
         }
       },
     });
-    let task: Promise<void> | undefined;
+    let task: Promise<boolean> | undefined;
     task = (async () => {
       try {
         await next.start();
         if (generation !== channelGeneration || disposed) {
           await next.stop();
-          return;
+          return false;
         }
         channel = next;
+        lastStartError = undefined;
         log('扩展已接管微信通道');
+        return true;
       } catch (error) {
         const message = errorMessage(error);
-        notify(`微信通道启动失败：${message}`, 'warning');
-        log(`微信通道启动失败：${message}`);
+        lastStartError = `微信通道启动失败：${message}`;
+        notify(lastStartError, 'warning');
+        log(lastStartError);
+        return false;
       } finally {
         if (startTask === task) startTask = undefined;
       }
     })();
     startTask = task;
-    await task;
+    return await task;
   };
 
   const clearPanelRefreshTimer = (): void => {
@@ -176,7 +191,8 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       const name = typeof (manager as any).getSessionName === 'function' ? (manager as any).getSessionName() : undefined;
       const id = String(typeof manager.getSessionId === 'function' ? manager.getSessionId() : '').slice(0, 8);
       return name ? `${name}（${id || '当前'}）` : id || '当前会话';
-    } catch {
+    } catch (error) {
+      log(`读取当前会话信息失败：${errorMessage(error)}`);
       return '当前会话';
     }
   };
@@ -186,19 +202,20 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       const stored = loadState(stateDir);
       const key = owner ?? Object.keys(stored.context_tokens ?? {})[0];
       const record = key ? stored.context_tokens?.[key] : undefined;
-      if (!record) return '暂无（先给 Bot 发条消息）';
+      if (!record) return '暂无（先给微信机器人发条消息）';
       const remainingMs = Date.parse(record.updated_at) + 24 * 60 * 60 * 1000 - Date.now();
-      if (!Number.isFinite(remainingMs) || remainingMs <= 0) return '已过期（先给 Bot 发条消息）';
+      if (!Number.isFinite(remainingMs) || remainingMs <= 0) return '已过期（先给微信机器人发条消息）';
       const minutes = Math.max(1, Math.floor(remainingMs / 60000));
       const hours = Math.floor(minutes / 60);
       const rest = minutes % 60;
       return hours > 0 ? `剩余 ${hours} 小时 ${rest} 分` : `剩余 ${rest} 分`;
-    } catch {
+    } catch (error) {
+      log(`读取推送窗口失败：${errorMessage(error)}`);
       return '—';
     }
   };
 
-  const syncPanelPhaseFromStatus = (ctx: ExtensionContext): void => {
+  const syncPanelPhaseFromStatus = (ctx: ExtensionContext, explicitError?: string): void => {
     if (!panelState) return;
     const creds = loadCredentials(stateDir);
     const current = channel?.status() ?? status;
@@ -211,9 +228,9 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     if (channel?.status().active) {
       panelState.phase = 'connected';
       panelState.errorText = undefined;
-    } else if (current.detail.startsWith('错误')) {
+    } else if (explicitError || current.detail.startsWith('错误')) {
       panelState.phase = 'error';
-      panelState.errorText = current.detail.replace(/^错误：/, '');
+      panelState.errorText = explicitError ?? current.detail.replace(/^错误：/, '');
     } else if (!creds) {
       panelState.phase = 'logged-out';
     } else if (panelState.phase !== 'login' && panelState.phase !== 'login-loading' && panelState.phase !== 'confirm-logout') {
@@ -228,9 +245,13 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     loginAbort?.abort();
     const abort = new AbortController();
     loginAbort = abort;
+    lastStartError = undefined;
     clearPanelRefreshTimer();
     if (channel) await stopChannel();
-    if (!panelState) return;
+    if (seq !== loginSeq || !panelState) {
+      if (loginAbort === abort) loginAbort = undefined;
+      return;
+    }
     panelState.phase = 'login-loading';
     panelState.qrLines = undefined;
     panelState.loginError = undefined;
@@ -257,18 +278,26 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
         },
       });
       if (seq !== loginSeq || !panelState) return;
-      await startChannel(ctx);
-      syncPanelPhaseFromStatus(ctx);
+      // Successful login is a fresh binding: drop old Owner/state before starting the channel.
+      removePrivateJson(stateDir, 'config.json');
+      removePrivateJson(stateDir, 'state.json');
+      const started = await startChannel(ctx);
+      if (seq !== loginSeq || !panelState) return;
+      if (started) syncPanelPhaseFromStatus(ctx);
+      else {
+        panelState.phase = 'error';
+        panelState.errorText = lastStartError ?? '微信通道启动失败';
+        panelState.status = channel?.status() ?? status;
+        panelView?.requestRender();
+      }
     } catch (error) {
       if (seq !== loginSeq || abort.signal.aborted || !panelState) return;
       panelState.phase = 'login';
       panelState.loginError = errorMessage(error);
       panelView?.requestRender();
     } finally {
-      if (seq === loginSeq) {
-        clearPanelRefreshTimer();
-        if (loginAbort === abort) loginAbort = undefined;
-      }
+      if (loginAbort === abort) loginAbort = undefined;
+      if (seq === loginSeq) clearPanelRefreshTimer();
     }
   };
 
@@ -325,15 +354,30 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     panelState = state;
     const actions: WechatPanelActions = {
       login: () => {
-        void beginLogin(ctx);
+        void beginLogin(ctx).catch((error) => {
+          log(`登录流程失败：${errorMessage(error)}`);
+          if (!panelState) return;
+          panelState.phase = 'error';
+          panelState.errorText = errorMessage(error);
+          panelView?.requestRender();
+        });
       },
       refresh: () => {
         void (async () => {
           if (!panelState) return;
           const creds = loadCredentials(stateDir);
-          if (creds && !channel?.status().active && !loginAbort) await startChannel(ctx);
-          syncPanelPhaseFromStatus(ctx);
-        })();
+          let startError: string | undefined;
+          if (creds && !channel?.status().active && !loginAbort) {
+            if (!(await startChannel(ctx))) startError = lastStartError ?? '微信通道启动失败';
+          }
+          syncPanelPhaseFromStatus(ctx, startError);
+        })().catch((error) => {
+          log(`刷新面板状态失败：${errorMessage(error)}`);
+          if (!panelState) return;
+          panelState.phase = 'error';
+          panelState.errorText = errorMessage(error);
+          panelView?.requestRender();
+        });
       },
       askLogout: () => {
         if (!panelState) return;
@@ -343,7 +387,13 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
         panelView?.requestRender();
       },
       confirmLogout: () => {
-        void doLogout(ctx);
+        void doLogout(ctx).catch((error) => {
+          log(`退出登录失败：${errorMessage(error)}`);
+          if (!panelState) return;
+          panelState.phase = 'error';
+          panelState.errorText = errorMessage(error);
+          panelView?.requestRender();
+        });
       },
       cancelConfirm: () => {
         if (!panelState) return;
@@ -354,6 +404,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       close: () => {
         loginSeq += 1;
         loginAbort?.abort();
+        loginAbort = undefined;
         clearPanelRefreshTimer();
         closePanelOverlay?.();
       },
@@ -383,9 +434,18 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
         await beginLogin(ctx);
         return;
       }
-      if (!channel?.status().active) await startChannel(ctx);
-      syncPanelPhaseFromStatus(ctx);
-    })();
+      let startError: string | undefined;
+      if (!channel?.status().active) {
+        if (!(await startChannel(ctx))) startError = lastStartError ?? '微信通道启动失败';
+      }
+      syncPanelPhaseFromStatus(ctx, startError);
+    })().catch((error) => {
+      log(`初始化微信面板失败：${errorMessage(error)}`);
+      if (!panelState) return;
+      panelState.phase = 'error';
+      panelState.errorText = errorMessage(error);
+      panelView?.requestRender();
+    });
     try {
       await viewPromise;
     } finally {
@@ -538,10 +598,17 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     disposed = true;
     loginSeq += 1;
     loginAbort?.abort();
+    loginAbort = undefined;
     clearPanelRefreshTimer();
+    const closeOverlay = closePanelOverlay;
     closePanelOverlay = undefined;
     panelView = undefined;
     panelState = undefined;
+    try {
+      closeOverlay?.();
+    } catch (error) {
+      console.error(`[wechat-ilink] 关闭面板失败：${errorMessage(error)}`);
+    }
     sessionBridge.clear();
     pendingInjectionText = undefined;
     activeRunIsChannel = false;

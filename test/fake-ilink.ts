@@ -18,10 +18,12 @@ export interface FakeIlinkOptions {
   failures?: Record<string, FakeIlinkFailure | FakeIlinkFailure[]>;
   longPollDelayMs?: number;
   failSendMessageAt?: number[];
+  getConfigDelayMs?: number;
 }
 
 export interface FakeIlinkRequest {
   method: string;
+  status?: number;
   path: string;
   headers: Record<string, string | string[] | undefined>;
   body: any;
@@ -62,7 +64,9 @@ export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIli
           body = raw;
         }
       }
-      requests.push({ method: req.method ?? 'GET', path: url.pathname + url.search, headers: req.headers, body });
+      const requestRecord: FakeIlinkRequest = { method: req.method ?? 'GET', path: url.pathname + url.search, headers: req.headers, body };
+      requests.push(requestRecord);
+      res.on('finish', () => { requestRecord.status = res.statusCode; });
       res.setHeader('content-type', 'application/json');
 
       const failureConfig = options.failures?.[url.pathname];
@@ -131,7 +135,16 @@ export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIli
         return;
       }
       if (url.pathname === '/ilink/bot/getconfig') {
-        res.end(JSON.stringify({ ret: 0, typing_ticket: 'ticket-1' }));
+        const respond = () => {
+          if (!res.writableEnded && !res.destroyed) res.end(JSON.stringify({ ret: 0, typing_ticket: 'ticket-1' }));
+        };
+        if (options.getConfigDelayMs) {
+          const timer = setTimeout(() => {
+            pendingTimers.delete(timer);
+            respond();
+          }, options.getConfigDelayMs);
+          pendingTimers.add(timer);
+        } else respond();
         return;
       }
       res.statusCode = 404;

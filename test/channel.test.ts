@@ -26,7 +26,7 @@ function textMessage(from: string, text: string, contextToken: string, extra: Re
 
 function sentMessages(fake: FakeIlink) {
   return fake.requests
-    .filter((r) => r.path === '/ilink/bot/sendmessage')
+    .filter((r) => r.path === '/ilink/bot/sendmessage' && (r.status === undefined || r.status < 400))
     .map((r) => r.body.msg as { to_user_id: string; context_token: string; item_list: Array<{ text_item?: { text?: string } }> });
 }
 
@@ -315,6 +315,66 @@ test('expiry reminder is sent once, refresh reply is consumed, confirmed, and no
     await waitFor(() => host.injected.length === 1);
     assert.deepEqual(host.injected, ['hello']);
     assert.equal(sentMessages(fake).filter((m) => (m.item_list[0].text_item?.text ?? '').includes('后会话过期')).length, 1);
+  } finally {
+    await channel.stop().catch(() => {});
+    await fake.close();
+  }
+});
+
+test('Ack is sent immediately without waiting for the typing ticket request', async () => {
+  const fake = await startFakeIlink({
+    updates: [{ msgs: [textMessage('owner@im.wechat', '你好', 'ctx-fast')], cursor: 'cur-1' }],
+    getConfigDelayMs: 150,
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { channel, host } = await startChannelForTest(fake, stateDir, fakeHost());
+  try {
+    await waitFor(
+      () => sentMessages(fake).some((m) => m.item_list[0].text_item?.text === '收到，处理中，请稍等一会...'),
+      80,
+    );
+    assert.equal(host.injected.length, 1);
+  } finally {
+    await channel.stop().catch(() => {});
+    await fake.close();
+  }
+});
+
+test('refresh confirmation retries a transient failure without forwarding the reply', async () => {
+  const localNow = new Date(2026, 5, 15, 10, 0, 0).getTime();
+  const updatedAt = new Date(localNow - 20 * 60 * 60 * 1000).toISOString();
+  const fake = await startFakeIlink({ updates: [], failSendMessageAt: [2] });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  saveCredentials(stateDir, { botToken: 'tok-test', baseUrl: fake.baseUrl, savedAt: new Date().toISOString() });
+  saveConfig(stateDir, { owner_user_id: 'owner@im.wechat' });
+  saveState(stateDir, {
+    cursor: '',
+    processed_fingerprints: [],
+    context_tokens: { 'owner@im.wechat': { context_token: 'ctx-old', updated_at: updatedAt } },
+  });
+  const host = fakeHost();
+  const channel = new WechatChannel({
+    baseUrl: fake.baseUrl,
+    botToken: 'tok-test',
+    stateDir,
+    host,
+    pollIntervalMs: 5,
+    reminderTickMs: 5,
+    retryDelayMs: 5,
+    now: () => localNow,
+  });
+  try {
+    await channel.start();
+    await waitFor(() => sentMessages(fake).some((m) => (m.item_list[0].text_item?.text ?? '').includes('后会话过期')));
+    fake.pushUpdate({ msgs: [textMessage('owner@im.wechat', '续期', 'ctx-new')] });
+    await waitFor(() => sentMessages(fake).some((m) => m.item_list[0].text_item?.text === '已成功延长会话时间'));
+    const confirms = sentMessages(fake).filter((m) => m.item_list[0].text_item?.text === '已成功延长会话时间');
+    assert.equal(confirms.length, 1);
+    assert.equal(confirms[0].context_token, 'ctx-new');
+    assert.equal(host.injected.length, 0);
+    fake.pushUpdate({ msgs: [textMessage('owner@im.wechat', '联系 Pi', 'ctx-3')] });
+    await waitFor(() => host.injected.length === 1);
+    assert.deepEqual(host.injected, ['联系 Pi']);
   } finally {
     await channel.stop().catch(() => {});
     await fake.close();

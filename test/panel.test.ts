@@ -70,7 +70,8 @@ test('logout asks for confirmation: y confirms, n or Esc cancels', () => {
   const cancel = makePanel({ phase: 'confirm-logout', status: baseStatus, hasCredentials: true, previousPhase: 'connected' });
   cancel.panel.handleInput('n');
   cancel.panel.handleInput('\u001b');
-  assert.deepEqual(cancel.calls, ['cancelConfirm', 'cancelConfirm']);
+  cancel.panel.handleInput('q');
+  assert.deepEqual(cancel.calls, ['cancelConfirm', 'cancelConfirm', 'cancelConfirm']);
 });
 
 test('error panel shows the failure reason and retry/clear hints', () => {

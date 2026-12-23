@@ -166,7 +166,7 @@ export class WechatPanel implements Component {
           return { body, hint: '按 L 重试 · 按 Esc 关闭' };
         }
         const elapsed = state.loginStartedAt ? Math.max(0, Math.floor((Date.now() - state.loginStartedAt) / 1000)) : 0;
-        body.push(centered(this.statusText(`等待扫码（${elapsed}s / 120s）`, 'warning'), PANEL_INNER_WIDTH));
+        body.push(centered(this.statusText(`等待扫码（已等 ${elapsed} 秒 / 120 秒）`, 'warning'), PANEL_INNER_WIDTH));
         body.push(centered(muted('请用微信扫描二维码，确认后自动连接'), PANEL_INNER_WIDTH));
         return { body, hint: '按 L 刷新二维码 · 按 Esc 取消' };
       }
@@ -196,7 +196,7 @@ export class WechatPanel implements Component {
         };
       case 'logged-out':
         return {
-          body: this.centeredBody('', this.statusText('未登录', 'muted'), muted('按 L 扫码登录微信 Bot')),
+          body: this.centeredBody('', this.statusText('未登录', 'muted'), muted('按 L 扫码登录微信机器人')),
           hint: '按 L 登录 · 按 Esc 关闭',
         };
       case 'error':
@@ -223,7 +223,7 @@ export class WechatPanel implements Component {
     const key = data.length === 1 ? data.toLowerCase() : data;
     if (state.phase === 'confirm-logout') {
       if (key === 'y') actions.confirmLogout();
-      else if (key === 'n' || matchesKey(data, 'escape')) actions.cancelConfirm();
+      else if (key === 'n' || key === 'q' || matchesKey(data, 'escape')) actions.cancelConfirm();
       return;
     }
     if (matchesKey(data, 'escape') || key === 'q') {

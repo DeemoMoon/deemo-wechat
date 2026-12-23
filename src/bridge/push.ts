@@ -87,7 +87,7 @@ export interface PushResult {
 export async function pushText(options: PushOptions): Promise<PushResult> {
   const credentials = options.credentials ?? loadCredentials(options.stateDir);
   if (!credentials) {
-    throw new PushError('尚未登录：请先在 Pi 里运行 /wechat-login 扫码');
+    throw new PushError('尚未登录：请打开 /wechat 面板按 L 扫码登录');
   }
   if (options.text.length === 0) {
     throw new PushError('Push 文本不能为空');

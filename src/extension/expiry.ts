@@ -41,7 +41,8 @@ export function shouldSendReminder(updatedAtIso: string, nowMs: number, reminded
   if (nowMs >= expireAt) return false;
   if (nowMs - updatedAtMs < REMIND_AFTER_SILENCE_MS) return false;
   const offset = minuteOffset(nowMs);
-  if (offset < REMIND_WINDOW_START_MS || offset >= REMIND_WINDOW_END_MS + 60_000) return false;
+  // allow 1s jitter past 18:00 so a timer scheduled exactly at 18:00 is not missed
+  if (offset < REMIND_WINDOW_START_MS || offset > REMIND_WINDOW_END_MS + 1_000) return false;
   return nowMs >= nextReminderAt(updatedAtMs);
 }
 
