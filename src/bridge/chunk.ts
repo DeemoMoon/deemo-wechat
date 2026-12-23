@@ -10,7 +10,7 @@ export function chunkText(text: string, maxLength = MAX_OUTBOUND_CHUNK_CHARS): s
   while (remaining.length > maxLength) {
     let end = maxLength;
     const code = remaining.charCodeAt(end - 1);
-    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    if (code >= 0xd800 && code <= 0xdbff && end > 1) end -= 1;
     chunks.push(remaining.slice(0, end));
     remaining = remaining.slice(end);
   }

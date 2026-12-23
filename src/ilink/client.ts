@@ -38,6 +38,18 @@ export interface UpdatesResult {
   cursor: string;
 }
 
+export class IlinkApiError extends Error {
+  readonly ret?: number;
+  readonly status?: number;
+
+  constructor(message: string, ret?: number, status?: number) {
+    super(message);
+    this.name = 'IlinkApiError';
+    this.ret = ret;
+    this.status = status;
+  }
+}
+
 export function ilinkHeaders(botToken?: string): Record<string, string> {
   const uin = Buffer.from(String(randomInt(0, 0xffffffff)), 'utf8').toString('base64');
   const headers: Record<string, string> = {
@@ -54,12 +66,22 @@ function normalizeBase(baseUrl: string): string {
 }
 
 function checkBusinessError(body: any, label: string): void {
-  if (typeof body?.ret === 'number' && body.ret !== 0) throw new Error(`${label}：ret ${body.ret}`);
+  if (typeof body?.ret === 'number' && body.ret !== 0) {
+    throw new IlinkApiError(`${label}：ret ${body.ret}`, body.ret);
+  }
+}
+
+function checkHttpStatus(res: Response, label: string): void {
+  if (res.ok) return;
+  if (res.status === 401 || res.status === 403) {
+    throw new IlinkApiError(`${label}：HTTP ${res.status}`, undefined, res.status);
+  }
+  throw new Error(`${label}：HTTP ${res.status}`);
 }
 
 async function getJson<T>(url: string, label: string): Promise<T> {
   const res = await fetch(url, { headers: ilinkHeaders() });
-  if (!res.ok) throw new Error(`${label}：HTTP ${res.status}`);
+  checkHttpStatus(res, label);
   const body = (await res.json()) as T;
   checkBusinessError(body, label);
   return body;
@@ -72,7 +94,7 @@ async function postJson<T>(url: string, botToken: string, payload: unknown, labe
     body: JSON.stringify(payload),
     signal,
   });
-  if (!res.ok) throw new Error(`${label}：HTTP ${res.status}`);
+  checkHttpStatus(res, label);
   const body = (await res.json()) as T;
   checkBusinessError(body, label);
   return body;
@@ -136,13 +158,16 @@ export async function getUpdates(
   botToken: string,
   cursor: string,
   signal?: AbortSignal,
+  timeoutMs = 60_000,
 ): Promise<UpdatesResult> {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   const body = await postJson<{ msgs?: any[]; get_updates_buf?: string }>(
     `${normalizeBase(baseUrl)}/ilink/bot/getupdates`,
     botToken,
     { get_updates_buf: cursor, base_info: { channel_version: '1.0.2' } },
     '接收消息失败',
-    signal,
+    requestSignal,
   );
   return {
     msgs: (body.msgs ?? []).map(toInbound),

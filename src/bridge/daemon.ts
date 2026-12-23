@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import {
   ITEM_TYPE_TEXT,
   MESSAGE_TYPE_USER,
+  IlinkApiError,
   getConfig,
   getUpdates,
   sendMessage,
@@ -36,10 +37,6 @@ const DEFAULT_POLL_INTERVAL_MS = 20;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isAbort(error: unknown): boolean {
-  return error instanceof Error && (error.name === 'AbortError' || /aborted/i.test(error.message));
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -95,56 +92,52 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
     return;
   }
   const contextToken = msg.contextToken;
+  const outbound = async (text: string) => {
+    await sendMessage(ctx.baseUrl, ctx.botToken, { toUserId: msg.fromUserId, text, contextToken });
+    ctx.log(`发出 Outbound：to=${msg.fromUserId}，长度=${text.length}`);
+  };
   const textItem = msg.items.find((item) => item.type === ITEM_TYPE_TEXT && typeof item.text === 'string');
+  ctx.log(`收到 Inbound：from=${msg.fromUserId}，类型=${textItem ? 'text' : 'other'}`);
   if (!textItem) {
-    await sendMessage(ctx.baseUrl, ctx.botToken, {
-      toUserId: msg.fromUserId,
-      text: UNSUPPORTED_TEXT,
-      contextToken,
-    });
+    await outbound(UNSUPPORTED_TEXT);
     return;
   }
 
+  const sendTypingNow = async () => {
+    try {
+      await sendTyping(ctx.baseUrl, ctx.botToken, {
+        toUserId: msg.fromUserId,
+        contextToken,
+        typingTicket: ctx.typingTicket,
+      });
+    } catch (error) {
+      ctx.log(`发送 typing 失败：${errorMessage(error)}`);
+    }
+  };
+  await sendTypingNow();
   try {
-    await sendTyping(ctx.baseUrl, ctx.botToken, {
-      toUserId: msg.fromUserId,
-      contextToken,
-      typingTicket: ctx.typingTicket,
-    });
-  } catch (error) {
-    ctx.log(`发送 typing 失败：${errorMessage(error)}`);
-  }
-  try {
-    await sendMessage(ctx.baseUrl, ctx.botToken, { toUserId: msg.fromUserId, text: ACK_TEXT, contextToken });
+    await outbound(ACK_TEXT);
   } catch (error) {
     ctx.log(`发送 Ack 失败：${errorMessage(error)}`);
   }
 
   let reply: string | undefined;
+  const typingTimer = setInterval(() => void sendTypingNow(), 5000);
+  typingTimer.unref?.();
   try {
     reply = await ctx.agent.prompt(textItem.text ?? '');
   } catch (error) {
-    await sendMessage(ctx.baseUrl, ctx.botToken, {
-      toUserId: msg.fromUserId,
-      text: `处理失败：${errorMessage(error)}`,
-      contextToken,
-    });
+    await outbound(`处理失败：${errorMessage(error)}`);
     return;
+  } finally {
+    clearInterval(typingTimer);
   }
   if (!reply?.trim()) {
-    await sendMessage(ctx.baseUrl, ctx.botToken, {
-      toUserId: msg.fromUserId,
-      text: '处理失败：没有生成文本回复',
-      contextToken,
-    });
+    await outbound('处理失败：没有生成文本回复');
     return;
   }
   for (const chunk of chunkText(reply)) {
-    await sendMessage(ctx.baseUrl, ctx.botToken, {
-      toUserId: msg.fromUserId,
-      text: chunk,
-      contextToken,
-    });
+    await outbound(chunk);
   }
 }
 
@@ -229,7 +222,12 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
           updates = await getUpdates(baseUrl, botToken, polledCursor, stop.signal);
           retryAttempt = 0;
         } catch (error) {
-          if (stop.signal.aborted || isAbort(error)) break;
+          if (stop.signal.aborted) break;
+          if (error instanceof IlinkApiError) {
+            const message = `iLink 拒绝请求：${errorMessage(error)}；请重新运行 pnpm login 后重试`;
+            log(message);
+            throw new Error(message);
+          }
           const delay = Math.min(retryMaxMs, retryBaseMs * 2 ** retryAttempt);
           retryAttempt = Math.min(retryAttempt + 1, 30);
           log(`接收消息失败：${errorMessage(error)}，${delay}ms 后重试`);
@@ -269,21 +267,24 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
         if (stop.signal.aborted) break;
 
         busy = true;
+        let processed = false;
         try {
           if (processedFingerprints.includes(item.fingerprint)) {
             log(`忽略重复的 Inbound：${item.message.fromUserId}`);
           } else {
             await handleMessage(item.message, context);
           }
-          processedFingerprints = rememberFingerprint(processedFingerprints, item.fingerprint);
+          processed = true;
         } catch (error) {
-          log(`处理 Inbound 失败：${errorMessage(error)}`);
-          processedFingerprints = rememberFingerprint(processedFingerprints, item.fingerprint);
+          log(`处理 Inbound 失败（未记为已处理，重启后会重试）：${errorMessage(error)}`);
         } finally {
           busy = false;
-          if (item.cursorCheckpoint !== undefined) safeCursor = item.cursorCheckpoint;
-          if (queue.length === 0) safeCursor = polledCursor;
-          persistState();
+          if (processed) {
+            processedFingerprints = rememberFingerprint(processedFingerprints, item.fingerprint);
+            if (item.cursorCheckpoint !== undefined) safeCursor = item.cursorCheckpoint;
+            if (queue.length === 0) safeCursor = polledCursor;
+            persistState();
+          }
         }
       }
     };
@@ -301,7 +302,10 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     if (loopError !== undefined) throw loopError;
   } finally {
     signal?.removeEventListener('abort', onExternalAbort);
-    await agent?.dispose();
-    releaseLock(stateDir);
+    try {
+      await agent?.dispose();
+    } finally {
+      releaseLock(stateDir);
+    }
   }
 }

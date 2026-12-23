@@ -508,3 +508,26 @@ test('aborting the daemon disposes the agent and releases the single-instance lo
     await fakeModel.close();
   }
 });
+
+test('daemon fails loudly with a re-login hint when iLink rejects the credential', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [],
+    failures: { '/ilink/bot/getupdates': { status: 200, body: { ret: -1 } } },
+  });
+  const fakeModel = await startFakeModel('unused');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+
+  try {
+    await assert.rejects(daemon, /pnpm login/);
+    // lock is released after the fatal error
+    const { acquireLock, releaseLock } = await import('../src/state/lock.ts');
+    acquireLock(stateDir);
+    releaseLock(stateDir);
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
