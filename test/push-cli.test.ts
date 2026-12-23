@@ -17,7 +17,7 @@ function runPush(
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [pushCli, ...args], {
-      env: { ...process.env, WECHAT_ILINK_STATE_DIR: stateDir },
+      env: { ...process.env, WECHAT_ILINK_STATE_DIR: stateDir, WECHAT_ILINK_LOG_FILE: join(stateDir, 'wechat-ilink.log') },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -63,7 +63,7 @@ function seedState(
   }
 }
 
-test('pnpm push CLI sends a Push within the Context Token window and exits 0', async () => {
+test('pnpm ilink:push CLI sends a Push within the Context Token window and exits 0', async () => {
   const fake = await startFakeIlink({});
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
   seedState(stateDir, fake.baseUrl, new Date(Date.now() - 60_000).toISOString());
@@ -82,7 +82,7 @@ test('pnpm push CLI sends a Push within the Context Token window and exits 0', a
   }
 });
 
-test('pnpm push CLI chunks long text', async () => {
+test('pnpm ilink:push CLI chunks long text', async () => {
   const fake = await startFakeIlink({});
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
   seedState(stateDir, fake.baseUrl, new Date(Date.now() - 60_000).toISOString());
@@ -102,7 +102,7 @@ test('pnpm push CLI chunks long text', async () => {
   }
 });
 
-test('pnpm push CLI exits non-zero with a clear message when the Context Token is expired', async () => {
+test('pnpm ilink:push CLI exits non-zero with a clear message when the Context Token is expired', async () => {
   const fake = await startFakeIlink({});
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
   seedState(stateDir, fake.baseUrl, new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString());
@@ -118,7 +118,7 @@ test('pnpm push CLI exits non-zero with a clear message when the Context Token i
   }
 });
 
-test('pnpm push CLI exits non-zero with a clear message when no Context Token exists', async () => {
+test('pnpm ilink:push CLI exits non-zero with a clear message when no Context Token exists', async () => {
   const fake = await startFakeIlink({});
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
   seedState(stateDir, fake.baseUrl, undefined);
@@ -133,13 +133,13 @@ test('pnpm push CLI exits non-zero with a clear message when no Context Token ex
   }
 });
 
-test('pnpm push CLI exits non-zero with a re-login hint when credentials are missing', async () => {
+test('pnpm ilink:push CLI exits non-zero with a re-login hint when credentials are missing', async () => {
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
 
   try {
     const result = await runPush(stateDir, ['hello']);
     assert.notEqual(result.code, 0);
-    assert.match(result.stderr, /pnpm run login/);
+    assert.match(result.stderr, /pnpm ilink:login/);
   } finally {
     // no fake server needed
   }

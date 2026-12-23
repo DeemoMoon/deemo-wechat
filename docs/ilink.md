@@ -1,5 +1,7 @@
 # 微信 iLink Bot 协议笔记
 
+**一手来源**：[Tencent/openclaw-weixin · docs/protocol_zh_CN.md](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md)（字段与客户端行为以它为准；下方缺口见「实测修正」）
+
 iLink（腾讯内部代号“智联”）是腾讯随“微信 ClawBot 插件功能”开放的**个人微信号 Bot 官方协议**。它是一条官方通道，不是公众号 / 企业微信 API，也不需要逆向 iPad 协议或 Hook PC 客户端。
 
 > 资料截止 2026-03/09 的公开分析（基于 `@tencent-weixin/openclaw-weixin` 源码与社区实测），协议可能随版本迭代变化。
@@ -29,13 +31,13 @@ Authorization: Bearer <bot_token>              # 扫码登录后才有
 
 | Endpoint | Method | 功能 |
 |---|---|---|
-| `/ilink/bot/get_bot_qrcode` | GET | 获取登录二维码（`?bot_type=3`） |
+| `/ilink/bot/get_bot_qrcode` | POST | 获取登录二维码（`?bot_type=3`，体 `{ local_token_list: [] }`） |
 | `/ilink/bot/get_qrcode_status` | GET | 轮询扫码状态（`?qrcode=xxx`） |
 | `/ilink/bot/getupdates` | POST | 长轮询收消息（核心） |
 | `/ilink/bot/sendmessage` | POST | 发消息（文本/图片/文件/视频/语音） |
 | `/ilink/bot/getuploadurl` | POST | 获取 CDN 预签名上传地址 |
-| `/ilink/bot/getconfig` | POST | 获取 `typing_ticket` |
-| `/ilink/bot/sendtyping` | POST | 发送“正在输入”状态 |
+| `/ilink/bot/getconfig` | POST | 获取 `typing_ticket`（体需 `ilink_user_id`，可带 `context_token`） |
+| `/ilink/bot/sendtyping` | POST | 发送/取消“正在输入”（`ilink_user_id`、`typing_ticket`、`status` 1/2） |
 
 收消息：
 

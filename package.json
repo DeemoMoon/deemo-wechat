@@ -4,10 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "login": "node src/cli/login.ts",
+    "ilink:login": "node src/cli/login.ts",
+    "ilink:start": "node src/cli/start.ts",
+    "ilink:push": "node src/cli/push.ts",
+    "ilink:logs": "node src/cli/logs.ts",
     "check": "tsc --noEmit && node --test test/*.test.ts",
-    "push": "node src/cli/push.ts",
-    "start": "node src/cli/start.ts"
+    "prepare": "node scripts/install-hooks.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

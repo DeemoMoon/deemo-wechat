@@ -1,14 +1,14 @@
 # 06: 真实微信端到端验收
 
-**What to build:** 用真实 iLink 服务与真实模型完成端到端人工验收：真实扫码登录；**Owner** 在微信给 **Bot** 发文本消息，收到 Pi 的回复；守护进程运行中通过 `wechat_send` 或 `pnpm push` 发出的 **Push** 在窗口内送达微信；重启守护进程后 **Cursor** 与 **Session** 正常续传。需要 **Owner** 扫码并配合发消息。
+**What to build:** 用真实 iLink 服务与真实模型完成端到端人工验收：真实扫码登录；**Owner** 在微信给 **Bot** 发文本消息，收到 Pi 的回复；守护进程运行中通过 `wechat_send` 或 `pnpm ilink:push` 发出的 **Push** 在窗口内送达微信；重启守护进程后 **Cursor** 与 **Session** 正常续传。需要 **Owner** 扫码并配合发消息。
 
 **Blocked by:** 03, 04, 05
 
 **Status:** ready-for-agent
 
-真实联调记录（2026-12-23）：`pnpm run login` 扫码成功；微信文本消息收到 Ack（收到，处理中…）+ Pi 回复；重启后上下文保留；`pnpm push` 送达；长回复 11,392 字符被切为 6 条按序送达。
+真实联调记录（2026-12-23）：`pnpm ilink:login` 扫码成功；微信文本消息收到 Ack（收到，处理中…）+ Pi 回复；重启后上下文保留；`pnpm ilink:push` 送达；长回复 11,392 字符被切为 6 条按序送达。
 
-- [x] 真实 `pnpm run login` 扫码成功，凭证保存且权限仅本人可读
+- [x] 真实 `pnpm ilink:login` 扫码成功，凭证保存且权限仅本人可读
 - [x] 微信发文本消息后收到 Pi 的最终回复（含 typing 与 Ack）
 - [x] 长回答被切分为多条按序送达
 - [x] 窗口内 **Push**（工具与 CLI 各一次）送达微信；模拟超窗时明确报错

@@ -10,9 +10,9 @@ Status: ready-for-agent
 
 一个基于 Pi SDK 的独立守护进程（Node/TS），配套扫码登录 CLI 与主动推送 CLI：
 
-- `pnpm run login` 扫码登录一次，把 Bot 凭证存到 Pi 目录下的专用状态目录；
-- `pnpm start` 常驻：长轮询 iLink 收取 Inbound，交给每个 Owner 独立的持久 Pi Session 处理，把最终回答作为 Outbound 发回微信；处理期间显示 typing 与短 Ack，忙时排队；
-- `pnpm push` 与 Pi 会话内的 `wechat_send` 工具提供 Push 能力，遵守 Context Token 24 小时窗口，超窗明确报错；
+- `pnpm ilink:login` 扫码登录一次，把 Bot 凭证存到 Pi 目录下的专用状态目录；
+- `pnpm ilink:start` 常驻：长轮询 iLink 收取 Inbound，交给每个 Owner 独立的持久 Pi Session 处理，把最终回答作为 Outbound 发回微信；处理期间显示 typing 与短 Ack，忙时排队；
+- `pnpm ilink:push` 与 Pi 会话内的 `wechat_send` 工具提供 Push 能力，遵守 Context Token 24 小时窗口，超窗明确报错；
 - 所有状态（凭证、Cursor、Context Token、去重记录、Session、单实例锁）落盘，重启不丢消息、不重复回复。
 
 ## User Stories
@@ -39,7 +39,7 @@ Status: ready-for-agent
 20. As the Owner, I want Pi's model and tool configuration to follow my existing Pi defaults, so that the Bot behaves like my normal Pi.
 21. As the Owner, I want Pi's final text sent as-is without markdown cleanup, so that code blocks and formatting are not corrupted.
 22. As the Owner, I want to trigger a Push from a running Pi via the `wechat_send` tool, so that Pi can notify me mid-task.
-23. As the Owner, I want a `pnpm push` CLI to send a Push from any terminal or script, so that local Pi sessions and scripts can notify me.
+23. As the Owner, I want a `pnpm ilink:push` CLI to send a Push from any terminal or script, so that local Pi sessions and scripts can notify me.
 24. As the Owner, I want Push to use my latest Context Token, so that it lands in the right WeChat conversation.
 25. As the Owner, I want Push beyond the 24-hour Context Token window to fail loudly, so that I never assume a message was delivered when it was dropped.
 26. As the Owner, I want credentials and state stored under Pi's config directory with owner-only permissions, so that the Bot token is not exposed or committed to git.
@@ -64,7 +64,7 @@ Status: ready-for-agent
 - **Session mapping**: one persistent Pi Session per Owner, stored under the state directory; reused across daemon restarts.
 - **Reply dispatch**: inbound text enqueues a turn; while busy, new turns use follow-up semantics (no steering); on turn settle take the final assistant text, chunk at ~2000 characters, send each chunk with the latest Context Token; send typing and a short Ack while processing.
 - **Error handling**: Pi failure or empty text sends a short failure notice; non-text inbound sends a "not supported" notice; invalid credential exits non-zero with a re-login hint.
-- **Push**: exposed as a Pi custom tool `wechat_send(text)` in the daemon session and as a `pnpm push "text"` CLI, both using the latest Context Token; outside the 24-hour window they return/exit with an explicit error instead of silently dropping.
+- **Push**: exposed as a Pi custom tool `wechat_send(text)` in the daemon session and as a `pnpm ilink:push "text"` CLI, both using the latest Context Token; outside the 24-hour window they return/exit with an explicit error instead of silently dropping.
 - **Logging**: structured logs to stdout/stderr covering inbound, outbound, ignored, retry and error events; tokens are never logged.
 - **Graceful shutdown**: stop polling, release the lock, dispose the Pi Session on SIGINT/SIGTERM.
 

@@ -13,7 +13,12 @@ const loginCli = fileURLToPath(new URL('../src/cli/login.ts', import.meta.url));
 function runLogin(baseUrl: string, stateDir: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [loginCli], {
-      env: { ...process.env, WECHAT_ILINK_BASE_URL: baseUrl, WECHAT_ILINK_STATE_DIR: stateDir },
+      env: {
+        ...process.env,
+        WECHAT_ILINK_BASE_URL: baseUrl,
+        WECHAT_ILINK_STATE_DIR: stateDir,
+        WECHAT_ILINK_LOG_FILE: join(stateDir, 'wechat-ilink.log'),
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -24,7 +29,7 @@ function runLogin(baseUrl: string, stateDir: string): Promise<{ code: number | n
   });
 }
 
-test('pnpm run login CLI renders the QR and saves credentials', async () => {
+test('pnpm ilink:login CLI renders the QR and saves credentials', async () => {
   const fake = await startFakeIlink({ statuses: [{ status: 'confirmed', bot_token: 'tok-cli', baseurl: 'https://bot.example.test' }] });
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
 
@@ -39,7 +44,7 @@ test('pnpm run login CLI renders the QR and saves credentials', async () => {
   }
 });
 
-test('pnpm run login CLI exits non-zero with a clear message when the QR expires', async () => {
+test('pnpm ilink:login CLI exits non-zero with a clear message when the QR expires', async () => {
   const fake = await startFakeIlink({ statuses: [{ status: 'expired' }] });
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
 

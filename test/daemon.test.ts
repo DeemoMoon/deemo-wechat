@@ -827,7 +827,7 @@ test('daemon fails loudly with a re-login hint when iLink rejects the credential
   const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
 
   try {
-    await assert.rejects(daemon, /pnpm run login/);
+    await assert.rejects(daemon, /pnpm ilink:login/);
     // lock is released after the fatal error
     acquireLock(stateDir);
     releaseLock(stateDir);

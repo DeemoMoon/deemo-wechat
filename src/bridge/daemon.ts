@@ -271,7 +271,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
         } catch (error) {
           if (stop.signal.aborted) break;
           if (error instanceof IlinkApiError) {
-            const message = `iLink 拒绝请求：${errorMessage(error)}；请重新运行 pnpm run login 后重试`;
+            const message = `iLink 拒绝请求：${errorMessage(error)}；请重新运行 pnpm ilink:login 后重试`;
             log(message);
             throw new Error(message);
           }
