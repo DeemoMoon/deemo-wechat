@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSessionFile, formatSessionList, listSessions, resolveSession } from '../src/extension/sessions.ts';
+import { createSessionFile, formatSessionChangePush, formatSessionList, listSessions, resolveSession } from '../src/extension/sessions.ts';
 
 test('createSessionFile writes a switchable session file with cwd and name', async () => {
   const sessionDir = mkdtempSync(join(tmpdir(), 'pi-sessions-'));
@@ -33,4 +33,10 @@ test('listSessions ignores files without a session header', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-sessions-'));
   writeFileSync(join(dir, 'bad.jsonl'), '{"type":"message"}\n');
   assert.deepEqual(await listSessions({ roots: [dir] }), []);
+});
+
+test('formatSessionChangePush formats fixed session change notices', () => {
+  assert.equal(formatSessionChangePush('new', 'abc', '/tmp'), '已创建并切换到会话：abc（工作目录：/tmp）');
+  assert.equal(formatSessionChangePush('resume', 'abc', '/tmp'), '已切换到会话：abc（工作目录：/tmp）');
+  assert.equal(formatSessionChangePush('fork', 'abc', '/tmp'), '已创建分支会话：abc（工作目录：/tmp）');
 });
