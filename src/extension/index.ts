@@ -1,12 +1,15 @@
 import { createRequire } from 'node:module';
 import { rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { createWechatSendTool } from '../bridge/push-tool.ts';
 import { login } from '../ilink/login.ts';
 import { createFileLogger, type FileLogger } from '../log.ts';
 import { defaultStateDir, loadCredentials } from '../state/token-store.ts';
 import { WechatChannel, type ChannelStatus } from './channel.ts';
+import { createSessionFile, formatSessionList, listSessions, resolveSession, type SessionInfo } from './sessions.ts';
 
 const require = createRequire(import.meta.url);
 const qrcodeTerminal = require('qrcode-terminal') as {
@@ -62,6 +65,22 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   let busy = false;
   let lastAssistantText: string | undefined;
   let activeCtx: ExtensionContext | undefined;
+  let pendingSwitchSeq = 0;
+  let pendingSwitchId: string | undefined;
+  const pendingSwitches = new Map<string, SessionInfo>();
+
+  const scheduleSwitch = (session: SessionInfo): string => {
+    const id = String((pendingSwitchSeq += 1));
+    pendingSwitches.set(id, session);
+    pendingSwitchId = id;
+    return id;
+  };
+
+  const sessionLabel = (session: SessionInfo): string =>
+    session.name ? `${session.id.slice(0, 8)}（${session.name}）` : session.id.slice(0, 8);
+
+  const expandHome = (value: string): string =>
+    value === '~' ? homedir() : value.startsWith('~/') ? join(homedir(), value.slice(2)) : value;
 
   const notify = (message: string, type: 'info' | 'warning' | 'error' = 'info') => {
     activeCtx?.ui.notify(message, type);
@@ -200,6 +219,122 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
 
   pi.registerTool(createWechatSendTool({ stateDir, log }));
 
+  pi.registerTool({
+    name: 'list_sessions',
+    label: 'List Sessions',
+    description: '列出可切换的 Pi 会话（id、名称、工作目录）；用于查看历史会话并挑选要切换的目标。',
+    parameters: Type.Object({}),
+    async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+      const sessions = listSessions();
+      const current = ctx?.sessionManager?.getSessionFile?.();
+      return { content: [{ type: 'text', text: formatSessionList(sessions, current) }], details: {} };
+    },
+  });
+
+  pi.registerTool({
+    name: 'create_session',
+    label: 'Create Session',
+    description:
+      '新建一个 Pi 会话并安排在本轮结束后切换过去。cwd 为新会话的工作目录（默认当前会话 cwd；须为已存在的目录），name 为可选会话名称。',
+    parameters: Type.Object({
+      cwd: Type.Optional(Type.String({ description: '新会话的工作目录（绝对路径或 ~/…），默认当前 cwd' })),
+      name: Type.Optional(Type.String({ description: '可选的会话名称' })),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      try {
+        const targetCwd = params.cwd ? resolve(ctx.cwd, expandHome(params.cwd)) : ctx.cwd;
+        const session = createSessionFile({ cwd: targetCwd, name: params.name });
+        scheduleSwitch(session);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `已创建会话 ${sessionLabel(session)}，cwd=${session.cwd}；本轮结束后自动切换过去。`,
+            },
+          ],
+          details: { sessionId: session.id, path: session.path, cwd: session.cwd },
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return { content: [{ type: 'text', text: `创建会话失败：${message}` }], details: { error: message }, isError: true };
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: 'switch_session',
+    label: 'Switch Session',
+    description: '切换到指定的 Pi 会话并安排在本轮结束后执行。参数 session 可为会话 id、id 前缀、会话名称或 .jsonl 路径。',
+    parameters: Type.Object({
+      session: Type.String({ description: '会话 id、id 前缀、会话名称或 .jsonl 路径' }),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+      const session = resolveSession(params.session, listSessions());
+      if (!session) {
+        return {
+          content: [{ type: 'text', text: `找不到会话：${params.session}。可先调用 list_sessions 查看。` }],
+          details: { error: 'not found' },
+          isError: true,
+        };
+      }
+      scheduleSwitch(session);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `已安排在本轮结束后切换到会话 ${sessionLabel(session)}（cwd=${session.cwd}）。`,
+          },
+        ],
+        details: { sessionId: session.id, path: session.path },
+      };
+    },
+  });
+
+  pi.registerCommand('wechat-session', {
+    description: '会话管理：list | switch <id|名称|路径>（也供会话工具桥接自动切换）',
+    handler: async (args, ctx) => {
+      const trimmed = args.trim();
+      if (!trimmed || trimmed === 'list') {
+        ctx.ui.notify(formatSessionList(listSessions(), ctx.sessionManager.getSessionFile()), 'info');
+        return;
+      }
+      if (trimmed.startsWith('apply ')) {
+        const id = trimmed.slice('apply '.length).trim();
+        const session = pendingSwitches.get(id);
+        pendingSwitches.delete(id);
+        if (!session) {
+          ctx.ui.notify('待切换的会话请求已失效', 'warning');
+          return;
+        }
+        try {
+          await ctx.switchSession(session.path, {
+            withSession: async (next) => {
+              next.ui.notify(`已切换到会话：${sessionLabel(session)}（cwd=${session.cwd}）`, 'info');
+            },
+          });
+        } catch (error) {
+          ctx.ui.notify(`切换会话失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+        }
+        return;
+      }
+      if (trimmed.startsWith('switch ')) {
+        const query = trimmed.slice('switch '.length).trim();
+        const session = resolveSession(query, listSessions());
+        if (!session) {
+          ctx.ui.notify(`找不到会话：${query}`, 'warning');
+          return;
+        }
+        await ctx.switchSession(session.path, {
+          withSession: async (next) => {
+            next.ui.notify(`已切换到会话：${sessionLabel(session)}`, 'info');
+          },
+        });
+        return;
+      }
+      ctx.ui.notify('用法：/wechat-session list | switch <id|名称|路径>', 'info');
+    },
+  });
+
   pi.on('session_start', async (_event, ctx) => {
     activeCtx = ctx;
     busy = false;
@@ -228,5 +363,12 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     const text = lastAssistantText;
     lastAssistantText = undefined;
     await channel?.onAgentSettled(text);
+    if (pendingSwitchId) {
+      const id = pendingSwitchId;
+      pendingSwitchId = undefined;
+      if (pendingSwitches.has(id)) {
+        pi.sendUserMessage(`/wechat-session apply ${id}`, { expandPromptTemplates: true });
+      }
+    }
   });
 }

@@ -14,4 +14,4 @@
 - 必须有活着的托管 Pi 进程（推荐 tmux + systemd 拉起 TUI），进程退出即离线。
 - 宿主 Pi 切换会话（`/new`、`/resume`）时扩展会重新加载：`session_shutdown` 停轮询释放锁，`session_start` 再自动取锁并跟随新会话。
 - 只在 `tui` 模式自动启动，避免 `pi -p`/`--mode json` 短暂占用 Bot；`/wechat-login` 在 TUI 用 `ctx.ui.custom` 浮层展示二维码。
-- 会话管理（新建/切换）先用 Pi 自带 `/new`、`/resume`；让 Pi 用自然语言调工具切换 session 的能力暂未实现（工具上下文拿不到 `ctx.newSession`/`switchSession`，需要命令桥接）。
+- 会话管理：模型工具 `list_sessions`/`create_session`/`switch_session` 负责校验与创建会话文件；真正切换走可见的桥接命令 `/wechat-session`（`ctx.newSession`/`ctx.switchSession` 只在命令上下文可用），在本轮结束后生效。Pi 自带 `/new`、`/resume` 也继续可用。
