@@ -4,7 +4,7 @@ import { errorMessage } from '../util.ts';
 import { pushText } from './push.ts';
 
 const parameters = Type.Object({
-  text: Type.String({ description: '要发送给 Owner 的微信文本内容' }),
+  text: Type.String({ description: '要发送的文本' }),
 });
 
 export interface WechatSendToolOptions {
@@ -19,8 +19,7 @@ export function createWechatSendTool(
   return {
     name: 'wechat_send',
     label: 'WeChat Send',
-    description:
-      '通过微信向 Owner 发送一条 Push 消息。仅当最近 24 小时内收到过 Owner 的微信消息（Context Token 仍有效）时可用。',
+    description: '向 Owner 发送微信 Push。',
     parameters,
     async execute(_toolCallId, params, signal) {
       try {
