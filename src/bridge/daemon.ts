@@ -7,10 +7,14 @@ import {
   sendMessage,
   sendTyping,
   type InboundMessage,
+  type UpdatesResult,
 } from '../ilink/client.ts';
 import type { AgentHandle } from './agent.ts';
+import { chunkText } from './chunk.ts';
+import { messageFingerprint, rememberFingerprint } from './dedup.ts';
 import { loadConfig, saveConfig, type BotConfig } from '../state/config-store.ts';
 import { acquireLock, releaseLock } from '../state/lock.ts';
+import { loadState, saveState } from '../state/state-store.ts';
 
 export interface DaemonOptions {
   baseUrl: string;
@@ -19,10 +23,16 @@ export interface DaemonOptions {
   createAgent: (cwd: string) => Promise<AgentHandle>;
   signal?: AbortSignal;
   log?: (message: string) => void;
+  retryBaseMs?: number;
+  retryMaxMs?: number;
+  pollIntervalMs?: number;
 }
 
 const ACK_TEXT = '收到，处理中…';
 const UNSUPPORTED_TEXT = '暂不支持该消息类型';
+const DEFAULT_RETRY_BASE_MS = 1000;
+const DEFAULT_RETRY_MAX_MS = 30_000;
+const DEFAULT_POLL_INTERVAL_MS = 20;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -34,15 +44,20 @@ function isAbort(error: unknown): boolean {
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function onAbort() {
+      if (timer !== undefined) clearTimeout(timer);
+      resolve();
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -54,6 +69,12 @@ interface MessageContext {
   agent: AgentHandle;
   typingTicket?: string;
   log: (message: string) => void;
+}
+
+interface QueuedInbound {
+  message: InboundMessage;
+  fingerprint: string;
+  cursorCheckpoint?: string;
 }
 
 async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<void> {
@@ -118,15 +139,45 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
     });
     return;
   }
-  await sendMessage(ctx.baseUrl, ctx.botToken, { toUserId: msg.fromUserId, text: reply, contextToken });
+  for (const chunk of chunkText(reply)) {
+    await sendMessage(ctx.baseUrl, ctx.botToken, {
+      toUserId: msg.fromUserId,
+      text: chunk,
+      contextToken,
+    });
+  }
 }
 
 export async function runDaemon(options: DaemonOptions): Promise<void> {
-  const { baseUrl, botToken, stateDir, createAgent, signal, log = () => {} } = options;
+  const {
+    baseUrl,
+    botToken,
+    stateDir,
+    createAgent,
+    signal,
+    log = () => {},
+    retryBaseMs = DEFAULT_RETRY_BASE_MS,
+    retryMaxMs = DEFAULT_RETRY_MAX_MS,
+    pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+  } = options;
   acquireLock(stateDir);
   let agent: AgentHandle | undefined;
+  const stop = new AbortController();
+  const onExternalAbort = () => stop.abort();
+  if (signal?.aborted) stop.abort();
+  else signal?.addEventListener('abort', onExternalAbort, { once: true });
+
   try {
     const config = loadConfig(stateDir);
+    const storedState = loadState(stateDir);
+    let processedFingerprints = storedState.processed_fingerprints;
+    let safeCursor = storedState.cursor;
+    let polledCursor = storedState.cursor;
+
+    const persistState = () => {
+      saveState(stateDir, { cursor: safeCursor, processed_fingerprints: processedFingerprints });
+    };
+
     const cwd = config.cwd ?? homedir();
     agent = await createAgent(cwd);
     let typingTicket: string | undefined;
@@ -136,30 +187,120 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
       log(`获取 typing ticket 失败：${errorMessage(error)}`);
     }
     const context: MessageContext = { baseUrl, botToken, stateDir, config, agent, typingTicket, log };
-    let cursor = '';
 
-    while (!signal?.aborted) {
-      let updates;
-      try {
-        updates = await getUpdates(baseUrl, botToken, cursor, signal);
-      } catch (error) {
-        if (signal?.aborted || isAbort(error)) break;
-        log(`接收消息失败：${errorMessage(error)}`);
-        await sleep(1000, signal);
-        continue;
-      }
-      cursor = updates.cursor;
-      for (const msg of updates.msgs) {
-        if (signal?.aborted) break;
+    const queue: QueuedInbound[] = [];
+    let waiter: ((item: QueuedInbound | undefined) => void) | undefined;
+    let busy = false;
+
+    const wake = () => {
+      if (!waiter) return;
+      const resolve = waiter;
+      waiter = undefined;
+      resolve(queue.shift());
+    };
+
+    const enqueue = (item: QueuedInbound) => {
+      queue.push(item);
+      wake();
+    };
+
+    const nextItem = (): Promise<QueuedInbound | undefined> => {
+      if (queue.length > 0) return Promise.resolve(queue.shift());
+      if (stop.signal.aborted) return Promise.resolve(undefined);
+      return new Promise((resolve) => {
+        function resolveItem(item: QueuedInbound | undefined) {
+          stop.signal.removeEventListener('abort', onAbort);
+          resolve(item);
+        }
+        function onAbort() {
+          if (waiter === resolveItem) waiter = undefined;
+          resolve(undefined);
+        }
+        waiter = resolveItem;
+        stop.signal.addEventListener('abort', onAbort, { once: true });
+      });
+    };
+
+    const pollLoop = async () => {
+      let retryAttempt = 0;
+      while (!stop.signal.aborted) {
+        let updates: UpdatesResult;
         try {
-          await handleMessage(msg, context);
+          updates = await getUpdates(baseUrl, botToken, polledCursor, stop.signal);
+          retryAttempt = 0;
         } catch (error) {
-          log(`处理 Inbound 失败：${errorMessage(error)}`);
+          if (stop.signal.aborted || isAbort(error)) break;
+          const delay = Math.min(retryMaxMs, retryBaseMs * 2 ** retryAttempt);
+          retryAttempt = Math.min(retryAttempt + 1, 30);
+          log(`接收消息失败：${errorMessage(error)}，${delay}ms 后重试`);
+          await sleep(delay, stop.signal);
+          continue;
+        }
+        if (stop.signal.aborted) break;
+
+        const newCursor = updates.cursor;
+        polledCursor = newCursor;
+        if (updates.msgs.length > 0) {
+          const lastIndex = updates.msgs.length - 1;
+          updates.msgs.forEach((message, index) => {
+            enqueue({
+              message,
+              fingerprint: messageFingerprint(message),
+              cursorCheckpoint: index === lastIndex ? newCursor : undefined,
+            });
+          });
+        } else {
+          if (!busy && queue.length === 0 && newCursor !== safeCursor) {
+            safeCursor = newCursor;
+            persistState();
+          }
+          await sleep(pollIntervalMs, stop.signal);
         }
       }
-      if (updates.msgs.length === 0) await sleep(20, signal);
-    }
+    };
+
+    const workerLoop = async () => {
+      while (!stop.signal.aborted) {
+        const item = await nextItem();
+        if (!item) {
+          if (stop.signal.aborted) break;
+          continue;
+        }
+        if (stop.signal.aborted) break;
+
+        busy = true;
+        try {
+          if (processedFingerprints.includes(item.fingerprint)) {
+            log(`忽略重复的 Inbound：${item.message.fromUserId}`);
+          } else {
+            await handleMessage(item.message, context);
+          }
+          processedFingerprints = rememberFingerprint(processedFingerprints, item.fingerprint);
+        } catch (error) {
+          log(`处理 Inbound 失败：${errorMessage(error)}`);
+          processedFingerprints = rememberFingerprint(processedFingerprints, item.fingerprint);
+        } finally {
+          busy = false;
+          if (item.cursorCheckpoint !== undefined) safeCursor = item.cursorCheckpoint;
+          if (queue.length === 0) safeCursor = polledCursor;
+          persistState();
+        }
+      }
+    };
+
+    let loopError: unknown;
+    const poller = pollLoop().catch((error) => {
+      loopError ??= error;
+      stop.abort();
+    });
+    const worker = workerLoop().catch((error) => {
+      loopError ??= error;
+      stop.abort();
+    });
+    await Promise.all([poller, worker]);
+    if (loopError !== undefined) throw loopError;
   } finally {
+    signal?.removeEventListener('abort', onExternalAbort);
     await agent?.dispose();
     releaseLock(stateDir);
   }

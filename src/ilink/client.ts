@@ -24,6 +24,8 @@ export interface InboundItem {
 }
 
 export interface InboundMessage {
+  messageId?: string;
+  timestamp?: string;
   fromUserId: string;
   toUserId: string;
   messageType: number;
@@ -95,6 +97,12 @@ export async function pollLoginStatus(baseUrl: string, qrcode: string): Promise<
   return { status, botToken: body.bot_token, baseUrl: body.baseurl };
 }
 
+function scalarString(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.length > 0) return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
 function toInbound(raw: any): InboundMessage {
   const items: InboundItem[] = Array.isArray(raw?.item_list)
     ? raw.item_list.map((item: any) => ({
@@ -103,6 +111,18 @@ function toInbound(raw: any): InboundMessage {
       }))
     : [];
   return {
+    messageId:
+      scalarString(raw?.message_id) ??
+      scalarString(raw?.msg_id) ??
+      scalarString(raw?.messageId) ??
+      scalarString(raw?.msgId) ??
+      scalarString(raw?.id),
+    timestamp:
+      scalarString(raw?.timestamp) ??
+      scalarString(raw?.create_time_ms) ??
+      scalarString(raw?.create_time) ??
+      scalarString(raw?.createTime) ??
+      scalarString(raw?.msg_time),
     fromUserId: String(raw?.from_user_id ?? ''),
     toUserId: String(raw?.to_user_id ?? ''),
     messageType: Number(raw?.message_type ?? 0),

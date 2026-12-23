@@ -1,11 +1,22 @@
 import { createServer } from 'node:http';
 
+export interface FakeIlinkFailure {
+  status: number;
+  body: unknown;
+}
+
+export interface FakeIlinkUpdate {
+  msgs?: unknown[];
+  cursor?: string;
+}
+
 export interface FakeIlinkOptions {
   qrcode?: string;
   qrContent?: string;
   statuses?: Array<Record<string, unknown>>;
-  updates?: Array<{ msgs?: unknown[]; cursor?: string }>;
-  failures?: Record<string, { status: number; body: unknown }>;
+  updates?: FakeIlinkUpdate[];
+  failures?: Record<string, FakeIlinkFailure | FakeIlinkFailure[]>;
+  longPollDelayMs?: number;
 }
 
 export interface FakeIlinkRequest {
@@ -18,15 +29,22 @@ export interface FakeIlinkRequest {
 export interface FakeIlink {
   baseUrl: string;
   requests: FakeIlinkRequest[];
+  pushUpdate(update: FakeIlinkUpdate): void;
   close(): Promise<void>;
 }
 
 export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIlink> {
   const requests: FakeIlinkRequest[] = [];
   let statusIndex = 0;
-  let updateIndex = 0;
-  let cursor = '';
   const qrcode = options.qrcode ?? 'qr-1';
+  const batches: Array<{ msgs: unknown[]; cursor: string }> = [];
+  const pendingTimers = new Set<NodeJS.Timeout>();
+
+  const appendUpdate = (update: FakeIlinkUpdate) => {
+    const cursor = update.cursor ?? `cur-${batches.length + 1}`;
+    batches.push({ msgs: update.msgs ?? [], cursor });
+  };
+  for (const update of options.updates ?? []) appendUpdate(update);
 
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -45,7 +63,8 @@ export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIli
       requests.push({ method: req.method ?? 'GET', path: url.pathname + url.search, headers: req.headers, body });
       res.setHeader('content-type', 'application/json');
 
-      const failure = options.failures?.[url.pathname];
+      const failureConfig = options.failures?.[url.pathname];
+      const failure = Array.isArray(failureConfig) ? failureConfig.shift() : failureConfig;
       if (failure) {
         res.statusCode = failure.status;
         res.end(JSON.stringify(failure.body));
@@ -62,13 +81,36 @@ export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIli
         return;
       }
       if (url.pathname === '/ilink/bot/getupdates') {
-        const update = options.updates?.[updateIndex];
-        updateIndex += 1;
-        if (update) {
-          cursor = update.cursor ?? cursor;
-          res.end(JSON.stringify({ ret: 0, msgs: update.msgs ?? [], get_updates_buf: cursor, longpolling_timeout_ms: 35000 }));
+        const reqCursor = typeof body?.get_updates_buf === 'string' ? body.get_updates_buf : '';
+        let nextIndex: number;
+        if (reqCursor === '') {
+          nextIndex = 0;
         } else {
-          res.end(JSON.stringify({ ret: 0, msgs: [], get_updates_buf: cursor, longpolling_timeout_ms: 35000 }));
+          const matched = batches.findIndex((batch) => batch.cursor === reqCursor);
+          nextIndex = matched >= 0 ? matched + 1 : batches.length;
+        }
+        const batch = batches[nextIndex];
+        const responseCursor = batch ? batch.cursor : reqCursor;
+        const respond = () => {
+          if (res.writableEnded || res.destroyed) return;
+          res.end(
+            JSON.stringify({
+              ret: 0,
+              msgs: batch?.msgs ?? [],
+              get_updates_buf: responseCursor,
+              longpolling_timeout_ms: 35000,
+            }),
+          );
+        };
+        const delay = options.longPollDelayMs ?? 0;
+        if (delay > 0) {
+          const timer = setTimeout(() => {
+            pendingTimers.delete(timer);
+            respond();
+          }, delay);
+          pendingTimers.add(timer);
+        } else {
+          respond();
         }
         return;
       }
@@ -92,6 +134,13 @@ export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIli
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
     requests,
-    close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+    pushUpdate: appendUpdate,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        for (const timer of pendingTimers) clearTimeout(timer);
+        pendingTimers.clear();
+        server.close((err) => (err ? reject(err) : resolve()));
+        server.closeAllConnections();
+      }),
   };
 }

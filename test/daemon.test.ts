@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFakeIlink, type FakeIlink } from './fake-ilink.ts';
@@ -8,8 +8,10 @@ import { startFakeModel, type FakeModel } from './fake-model.ts';
 import { runDaemon, type DaemonOptions } from '../src/bridge/daemon.ts';
 import { createPiAgent } from '../src/bridge/pi-agent.ts';
 import { loadConfig } from '../src/state/config-store.ts';
+import { acquireLock, releaseLock } from '../src/state/lock.ts';
+import { loadState } from '../src/state/state-store.ts';
 
-function textMessage(from: string, text: string, contextToken: string) {
+function textMessage(from: string, text: string, contextToken: string, extra: Record<string, unknown> = {}) {
   return {
     from_user_id: from,
     to_user_id: 'bot@im.bot',
@@ -17,6 +19,7 @@ function textMessage(from: string, text: string, contextToken: string) {
     message_state: 2,
     context_token: contextToken,
     item_list: [{ type: 1, text_item: { text } }],
+    ...extra,
   };
 }
 
@@ -64,6 +67,27 @@ function sentMessages(fake: FakeIlink) {
   return fake.requests
     .filter((r) => r.path === '/ilink/bot/sendmessage')
     .map((r) => r.body.msg as { to_user_id: string; context_token: string; item_list: Array<{ text_item?: { text?: string } }> });
+}
+
+function replyTexts(fake: FakeIlink): string[] {
+  return sentMessages(fake)
+    .map((message) => message.item_list[0].text_item?.text ?? '')
+    .filter((text) => text.startsWith('reply-'));
+}
+
+function lastUserPrompt(body: any): string {
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role !== 'user') continue;
+    if (typeof message.content === 'string') return message.content;
+    if (Array.isArray(message.content)) {
+      return message.content
+        .map((block: any) => (typeof block?.text === 'string' ? block.text : ''))
+        .join('');
+    }
+  }
+  return '';
 }
 
 async function startDaemonForTest(
@@ -252,6 +276,234 @@ test('a second daemon cannot poll while the first holds the lock', async () => {
     second.controller.abort();
     await first.daemon.catch(() => {});
     await second.daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon resumes from the persisted Cursor after restart without losing Inbound', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [
+      {
+        msgs: [textMessage('owner@im.wechat', 'first', 'ctx-1', { message_id: 'm-1', timestamp: 1 })],
+        cursor: 'cur-1',
+      },
+    ],
+  });
+  const fakeModel = await startFakeModel('reply-1');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const first = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+
+  try {
+    await waitFor(() => replyTexts(fakeIlink).includes('reply-1'));
+    await waitFor(() => loadState(stateDir).cursor === 'cur-1');
+    first.controller.abort();
+    await first.daemon;
+    assert.equal(loadState(stateDir).cursor, 'cur-1');
+    assert.equal(statSync(join(stateDir, 'state.json')).mode & 0o777, 0o600);
+
+    fakeIlink.pushUpdate({
+      msgs: [textMessage('owner@im.wechat', 'second', 'ctx-2', { message_id: 'm-2', timestamp: 2 })],
+      cursor: 'cur-2',
+    });
+    fakeModel.setReply('reply-2');
+    const requestCountBeforeRestart = fakeIlink.requests.length;
+    const second = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+    try {
+      await waitFor(() => replyTexts(fakeIlink).includes('reply-2'));
+      second.controller.abort();
+      await second.daemon;
+
+      const resumedRequests = fakeIlink.requests
+        .slice(requestCountBeforeRestart)
+        .filter((request) => request.path === '/ilink/bot/getupdates');
+      assert.equal(resumedRequests[0].body.get_updates_buf, 'cur-1');
+      assert.equal(loadState(stateDir).cursor, 'cur-2');
+      assert.deepEqual(replyTexts(fakeIlink), ['reply-1', 'reply-2']);
+    } finally {
+      second.controller.abort();
+      await second.daemon.catch(() => {});
+    }
+  } finally {
+    first.controller.abort();
+    await first.daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon ignores duplicate deliveries of the same Inbound', async () => {
+  const duplicate = textMessage('owner@im.wechat', 'same', 'ctx-dup', { message_id: 'dup-1', timestamp: 100 });
+  const fakeIlink = await startFakeIlink({
+    updates: [
+      { msgs: [duplicate], cursor: 'cur-1' },
+      { msgs: [duplicate], cursor: 'cur-2' },
+    ],
+  });
+  const fakeModel = await startFakeModel('only once');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const logs: string[] = [];
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir, {
+    log: (message) => logs.push(message),
+  });
+
+  try {
+    await waitFor(() => sentMessages(fakeIlink).some((m) => m.item_list[0].text_item?.text === 'only once'));
+    await waitFor(() => logs.some((message) => message.includes('忽略重复的 Inbound')));
+    await waitFor(() => loadState(stateDir).cursor === 'cur-2');
+    controller.abort();
+    await daemon;
+
+    assert.equal(fakeModel.requests.length, 1);
+    const replies = sentMessages(fakeIlink).filter((m) => m.item_list[0].text_item?.text === 'only once');
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].context_token, 'ctx-dup');
+    assert.deepEqual(loadState(stateDir).processed_fingerprints, ['id:dup-1']);
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon queues Inbound messages while Pi is busy and answers them in arrival order', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [
+      { msgs: [textMessage('owner@im.wechat', 'one', 'ctx-1', { message_id: 'm-1' })], cursor: 'cur-1' },
+      { msgs: [textMessage('owner@im.wechat', 'two', 'ctx-2', { message_id: 'm-2' })], cursor: 'cur-2' },
+      { msgs: [textMessage('owner@im.wechat', 'three', 'ctx-3', { message_id: 'm-3' })], cursor: 'cur-3' },
+    ],
+  });
+  const fakeModel = await startFakeModel();
+  fakeModel.setReplies(['reply-1', 'reply-2', 'reply-3']);
+  fakeModel.setDelay(200);
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+
+  try {
+    await waitFor(() => fakeModel.requests.length >= 1);
+    await waitFor(() => fakeIlink.requests.filter((r) => r.path === '/ilink/bot/getupdates').length >= 3);
+    assert.equal(replyTexts(fakeIlink).length, 0, 'Pi should still be busy with the first turn');
+
+    await waitFor(() => replyTexts(fakeIlink).length >= 3);
+    controller.abort();
+    await daemon;
+
+    assert.deepEqual(replyTexts(fakeIlink), ['reply-1', 'reply-2', 'reply-3']);
+    const replies = sentMessages(fakeIlink).filter((m) => m.item_list[0].text_item?.text?.startsWith('reply-'));
+    assert.deepEqual(replies.map((m) => m.context_token), ['ctx-1', 'ctx-2', 'ctx-3']);
+    assert.equal(fakeModel.requests.length, 3);
+    assert.deepEqual(fakeModel.requests.map(lastUserPrompt), ['one', 'two', 'three']);
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon splits a long Pi reply into ordered ~2000-character Outbound chunks', async () => {
+  const longReply = Array.from({ length: 4500 }, (_, index) => String(index % 10)).join('');
+  const fakeIlink = await startFakeIlink({
+    updates: [
+      {
+        msgs: [textMessage('owner@im.wechat', 'long', 'ctx-long', { message_id: 'm-long' })],
+        cursor: 'cur-1',
+      },
+    ],
+  });
+  const fakeModel = await startFakeModel(longReply);
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+
+  try {
+    await waitFor(
+      () =>
+        sentMessages(fakeIlink).filter((m) => m.item_list[0].text_item?.text !== '收到，处理中…').length >= 3,
+    );
+    controller.abort();
+    await daemon;
+
+    const chunks = sentMessages(fakeIlink)
+      .filter((m) => m.item_list[0].text_item?.text !== '收到，处理中…')
+      .map((m) => m.item_list[0].text_item?.text ?? '');
+    assert.deepEqual(chunks.map((chunk) => chunk.length), [2000, 2000, 500]);
+    assert.equal(chunks.join(''), longReply);
+    assert.ok(sentMessages(fakeIlink).every((m) => m.context_token === 'ctx-long'));
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon retries transient getupdates failures with backoff and keeps running', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [
+      {
+        msgs: [textMessage('owner@im.wechat', 'after retry', 'ctx-retry', { message_id: 'm-retry' })],
+        cursor: 'cur-1',
+      },
+    ],
+    failures: {
+      '/ilink/bot/getupdates': [
+        { status: 500, body: { error: 'transient 1' } },
+        { status: 502, body: { error: 'transient 2' } },
+      ],
+    },
+  });
+  const fakeModel = await startFakeModel('after retry');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const logs: string[] = [];
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir, {
+    retryBaseMs: 5,
+    retryMaxMs: 20,
+    log: (message) => logs.push(message),
+  });
+
+  try {
+    await waitFor(() => sentMessages(fakeIlink).some((m) => m.item_list[0].text_item?.text === 'after retry'));
+    controller.abort();
+    await daemon;
+
+    const getUpdatesRequests = fakeIlink.requests.filter((r) => r.path === '/ilink/bot/getupdates');
+    assert.ok(getUpdatesRequests.length >= 3);
+    assert.equal(logs.filter((message) => message.includes('接收消息失败')).length, 2);
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('aborting the daemon disposes the agent and releases the single-instance lock', async () => {
+  const fakeIlink = await startFakeIlink({ updates: [] });
+  const fakeModel = await startFakeModel('unused');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  let disposed = 0;
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir, {
+    createAgent: async () => ({
+      prompt: async () => 'unused',
+      dispose: () => {
+        disposed += 1;
+      },
+    }),
+  });
+
+  try {
+    await waitFor(() => fakeIlink.requests.some((r) => r.path === '/ilink/bot/getupdates'));
+    controller.abort();
+    await daemon;
+
+    assert.equal(disposed, 1);
+    acquireLock(stateDir);
+    releaseLock(stateDir);
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
     await fakeIlink.close();
     await fakeModel.close();
   }
