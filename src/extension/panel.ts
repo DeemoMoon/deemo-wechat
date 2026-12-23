@@ -16,6 +16,7 @@ export interface WechatPanelState {
   sessionLabel?: string;
   cwd?: string;
   ownerUserId?: string;
+  pushWindow?: string;
 }
 
 export interface WechatPanelActions {
@@ -27,8 +28,10 @@ export interface WechatPanelActions {
   close(): void;
 }
 
-export const PANEL_INNER_WIDTH = 46;
+export const PANEL_INNER_WIDTH = 64;
 export const PANEL_WIDTH = PANEL_INNER_WIDTH + 4;
+const FIELD_LABEL_WIDTH = 8;
+const FIELD_INDENT = '  ';
 
 function fit(text: string, width: number): string {
   const cut = truncateToWidth(text, width, '…');
@@ -43,7 +46,7 @@ function centered(text: string, width: number): string {
   return `${' '.repeat(left)}${text}${' '.repeat(width - w - left)}`;
 }
 
-function wrap(text: string, width: number, maxLines = 3): string[] {
+function wrap(text: string, width: number, maxLines = 4): string[] {
   const lines: string[] = [];
   for (const paragraph of text.split(/\r?\n/)) {
     let rest = paragraph;
@@ -67,9 +70,16 @@ function wrap(text: string, width: number, maxLines = 3): string[] {
       lines.push(taken);
       rest = rest.slice(index);
     }
-    if (rest && lines.length === maxLines) lines[maxLines - 1] = `${truncateToWidth(lines[maxLines - 1]!, width - 1, '')}…`;
+    if (rest && lines.length === maxLines) {
+      lines[maxLines - 1] = `${truncateToWidth(lines[maxLines - 1]!, Math.max(0, width - 1), '')}…`;
+    }
   }
   return lines.slice(0, maxLines);
+}
+
+function padRight(text: string, width: number): string {
+  const w = visibleWidth(text);
+  return w >= width ? truncateToWidth(text, width, '…') : `${text}${' '.repeat(width - w)}`;
 }
 
 export class WechatPanel implements Component {
@@ -91,10 +101,6 @@ export class WechatPanel implements Component {
   }
 
   invalidate(): void {}
-
-  private statusLine(label: string, token: 'accent' | 'warning' | 'error' | 'muted'): string {
-    return `状态：${this.theme.fg(token, `● ${label}`)}`;
-  }
 
   private frame(title: string, body: string[], hint: string): string[] {
     const inner = PANEL_INNER_WIDTH;
@@ -118,71 +124,91 @@ export class WechatPanel implements Component {
     return [top, ...rows, bottom];
   }
 
+  private statusText(label: string, tone: 'accent' | 'warning' | 'error' | 'muted'): string {
+    return `状态：${this.theme.fg(tone, label)}`;
+  }
+
+  private field(label: string, value: string, maxLines = 1): string[] {
+    const valueWidth = PANEL_INNER_WIDTH - FIELD_INDENT.length - FIELD_LABEL_WIDTH - 2;
+    const lines = wrap(value, valueWidth, maxLines);
+    const prefix = `${FIELD_INDENT}${this.theme.fg('muted', padRight(label, FIELD_LABEL_WIDTH))}  `;
+    const continuation = `${FIELD_INDENT}${' '.repeat(FIELD_LABEL_WIDTH)}  `;
+    return lines.map((line, index) => `${index === 0 ? prefix : continuation}${line}`);
+  }
+
+  private centeredBody(...lines: string[]): string[] {
+    return lines.map((line) => centered(line, PANEL_INNER_WIDTH));
+  }
+
   private bodyFor(): { body: string[]; hint: string } {
     const { state, theme } = this;
     const muted = (text: string) => theme.fg('muted', text);
-        const inner = PANEL_INNER_WIDTH;
 
     switch (state.phase) {
       case 'login-loading':
         return {
-          body: ['', centered(muted('正在获取登录二维码…'), inner), '', this.statusLine('获取二维码中', 'warning')],
-          hint: 'Esc 取消',
+          body: ['', centered(muted('正在获取登录二维码…'), PANEL_INNER_WIDTH), '', centered(this.statusText('获取二维码中', 'warning'), PANEL_INNER_WIDTH)],
+          hint: '按 Esc 取消',
         };
       case 'login': {
         const body: string[] = [''];
         if (state.qrLines && state.qrLines.length > 0) {
-          for (const line of state.qrLines) body.push(centered(line, inner));
+          for (const line of state.qrLines) body.push(centered(line, PANEL_INNER_WIDTH));
         } else {
-          body.push(centered(muted('（二维码内容为空）'), inner));
+          body.push(centered(muted('（二维码内容为空）'), PANEL_INNER_WIDTH));
         }
         body.push('');
         if (state.loginError) {
-          body.push(this.statusLine('登录失败', 'error'));
-          for (const line of wrap(state.loginError, inner - 2, 2)) body.push(` ${theme.fg('error', line)}`);
-          return { body, hint: 'L 重试 · Esc 关闭' };
+          body.push(centered(this.statusText('登录失败', 'error'), PANEL_INNER_WIDTH));
+          for (const line of wrap(state.loginError, PANEL_INNER_WIDTH - 4, 2)) {
+            body.push(centered(theme.fg('error', line), PANEL_INNER_WIDTH));
+          }
+          return { body, hint: '按 L 重试 · 按 Esc 关闭' };
         }
         const elapsed = state.loginStartedAt ? Math.max(0, Math.floor((Date.now() - state.loginStartedAt) / 1000)) : 0;
-        body.push(this.statusLine(`等待扫码（${elapsed}s / 120s）`, 'warning'));
-        body.push(` ${muted('请用微信扫描二维码，确认后自动连接')}`);
-        return { body, hint: 'L 刷新二维码 · Esc 取消' };
+        body.push(centered(this.statusText(`等待扫码（${elapsed}s / 120s）`, 'warning'), PANEL_INNER_WIDTH));
+        body.push(centered(muted('请用微信扫描二维码，确认后自动连接'), PANEL_INNER_WIDTH));
+        return { body, hint: '按 L 刷新二维码 · 按 Esc 取消' };
       }
       case 'connected': {
-        const owner = state.ownerUserId ?? state.status.ownerUserId ?? '待认领';
-        const detail = state.status.detail.replace(/^已连接，?/, '') || '等待 Inbound';
-        const rows = [
+        const detail = state.status.detail.replace(/^已连接，?/, '') || '等待新消息';
+        const rows: string[] = [
           '',
-          `Owner：${truncateToWidth(owner, inner - 7, '…')}`,
-          `会话：${truncateToWidth(state.sessionLabel ?? '当前会话', inner - 3, '…')}`,
-          `工作目录：${truncateToWidth(state.cwd ?? '—', inner - 5, '…')}`,
-          '',
-          this.statusLine(`已连接 · ${detail}`, 'accent'),
+          ...this.field('状态', theme.fg('accent', '已连接')),
+          ...this.field('所有者', state.ownerUserId ?? state.status.ownerUserId ?? '待认领'),
+          ...this.field('当前会话', state.sessionLabel ?? '当前会话'),
+          ...this.field('工作目录', state.cwd ?? '—'),
+          ...this.field('通道', detail),
+          ...this.field('推送窗口', state.pushWindow ?? '暂无（先给 Bot 发条消息）'),
         ];
-        return { body: rows, hint: 'L 重新登录 · O 退出登录 · R 刷新 · Esc 关闭' };
+        return { body: rows, hint: '按 L 重新登录 · 按 O 退出 · 按 R 刷新 · Esc 关闭' };
       }
       case 'confirm-logout':
         return {
-          body: [
+          body: this.centeredBody(
             '',
-            centered(theme.fg('warning', '确认退出登录？'), inner),
-            centered(muted('将删除本机 Bot 凭证与状态'), inner),
+            theme.fg('warning', '确认退出登录？'),
+            muted('将删除本机凭证与状态文件'),
             '',
-            centered(`[Y] 确认退出    [N] 取消`, inner),
-          ],
-          hint: 'Y 确认 · N/Esc 取消',
+            '按 Y 确认 · 按 N 取消',
+          ),
+          hint: '按 Y 确认 · 按 N 或 Esc 取消',
         };
       case 'logged-out':
         return {
-          body: ['', centered(muted('尚未登录微信 Bot'), inner), '', this.statusLine('未登录', 'muted'), ` ${muted('按 L 扫码登录')}`],
-          hint: 'L 登录 · Esc 关闭',
+          body: this.centeredBody('', this.statusText('未登录', 'muted'), muted('按 L 扫码登录微信 Bot')),
+          hint: '按 L 登录 · 按 Esc 关闭',
         };
       case 'error':
       default: {
-        const rows = [this.statusLine('连接错误', 'error'), ''];
-        const errorText = state.errorText ?? state.loginError ?? '未知错误';
-        for (const line of wrap(errorText, inner - 1, 3)) rows.push(theme.fg('error', line));
-        rows.push('', ` ${muted('L 重新扫码，或 O 退出登录后重试')}`);
-        return { body: rows, hint: 'L 重新登录 · O 退出登录 · R 刷新 · Esc 关闭' };
+        const rows: string[] = [
+          '',
+          ...this.field('状态', theme.fg('error', '连接错误')),
+          '',
+          ...this.field('原因', state.errorText ?? state.loginError ?? '未知错误', 3),
+          ...this.field('提示', '按 L 重新扫码登录，或按 O 退出登录后重试', 2),
+        ];
+        return { body: rows, hint: '按 L 重新登录 · 按 O 退出 · 按 R 刷新 · Esc 关闭' };
       }
     }
   }

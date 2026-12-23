@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WechatPanel, type WechatPanelActions, type WechatPanelState } from '../src/extension/panel.ts';
+import { PANEL_WIDTH, WechatPanel, type WechatPanelActions, type WechatPanelState } from '../src/extension/panel.ts';
+import { visibleWidth as visibleWidthStub } from '@earendil-works/pi-tui';
 
 const theme = { fg: (_token: string, text: string) => text } as any;
 
@@ -31,8 +32,9 @@ test('login panel shows centered QR, border, status line and key hints', () => {
   const lines = panel.render(50);
   assert.match(lines[0]!, /^╭─ 微信连接/);
   assert.match(lines.join('\n'), /█▀▀█/);
-  assert.match(lines.join('\n'), /等待扫码/);
-  assert.match(lines.at(-1)!, /L 刷新二维码 · Esc 取消/);
+  assert.match(lines.join('\n'), /状态：等待扫码/);
+  assert.match(lines.at(-1)!, /按 L 刷新二维码 · 按 Esc 取消/);
+  assert.ok(lines.every((line) => visibleWidthStub(line) === PANEL_WIDTH));
 
   panel.handleInput('l');
   panel.handleInput('\u001b');
@@ -48,11 +50,11 @@ test('connected panel shows Owner, session and logout/refresh hint', () => {
     sessionLabel: '01a2a091（工作）',
     cwd: '/home/sunqiulei',
   });
-  const text = panel.render(50).join('\n');
-  assert.match(text, /状态：● 已连接/);
-  assert.match(text, /Owner：owner@im\.wechat/);
-  assert.match(text, /会话：01a2a091（工作）/);
-  assert.match(text, /O 退出登录/);
+  const text = panel.render(68).join('\n');
+  assert.match(text, /状态\s+已连接/);
+  assert.match(text, /所有者\s+owner@im\.wechat/);
+  assert.match(text, /当前会话\s+01a2a091（工作）/);
+  assert.match(text, /按 O 退出/);
   panel.handleInput('o');
   panel.handleInput('r');
   assert.deepEqual(calls, ['askLogout', 'refresh']);
@@ -61,7 +63,7 @@ test('connected panel shows Owner, session and logout/refresh hint', () => {
 
 test('logout asks for confirmation: y confirms, n or Esc cancels', () => {
   const confirm = makePanel({ phase: 'confirm-logout', status: baseStatus, hasCredentials: true });
-  assert.match(confirm.panel.render(50).join('\n'), /确认退出登录/);
+  assert.match(confirm.panel.render(68).join('\n'), /确认退出登录/);
   confirm.panel.handleInput('y');
   assert.deepEqual(confirm.calls, ['confirmLogout']);
 
@@ -78,8 +80,26 @@ test('error panel shows the failure reason and retry/clear hints', () => {
     hasCredentials: true,
     errorText: 'HTTP 401',
   });
-  const text = panel.render(50).join('\n');
-  assert.match(text, /状态：● 连接错误/);
+  const text = panel.render(68).join('\n');
+  assert.match(text, /状态\s+连接错误/);
   assert.match(text, /HTTP 401/);
-  assert.match(text, /L 重新登录 · O 退出登录/);
+  assert.match(text, /按 L 重新登录 · 按 O 退出/);
+});
+
+test('all rendered lines fit the panel width and bottom hint is centered', () => {
+  const { panel } = makePanel({
+    phase: 'connected',
+    status: { active: true, ownerUserId: 'owner@im.wechat', detail: '已连接，等待新消息' },
+    hasCredentials: true,
+    ownerUserId: 'owner@im.wechat',
+    sessionLabel: '01a2a091（微信开发）',
+    cwd: '/home/sunqiulei/Pi开发/wechat',
+    pushWindow: '剩余 23 小时 58 分',
+  });
+  const lines = panel.render(PANEL_WIDTH);
+  assert.ok(lines.every((line) => visibleWidthStub(line) === PANEL_WIDTH));
+  const bottom = lines.at(-1)!.replace(/\x1b\[[0-9;]*m/g, '');
+  const leftDashes = bottom.indexOf(' ');
+  const rightDashes = bottom.length - 1 - bottom.lastIndexOf(' ');
+  assert.ok(Math.abs(leftDashes - rightDashes) <= 2);
 });

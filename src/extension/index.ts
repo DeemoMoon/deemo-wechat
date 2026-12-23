@@ -7,6 +7,7 @@ import { createWechatSendTool } from '../bridge/push-tool.ts';
 import { login } from '../ilink/login.ts';
 import { createFileLogger, type FileLogger } from '../log.ts';
 import { removePrivateJson } from '../state/private-json.ts';
+import { loadState } from '../state/state-store.ts';
 import { defaultStateDir, loadCredentials } from '../state/token-store.ts';
 import { errorMessage } from '../util.ts';
 import { WechatChannel, type ChannelStatus } from './channel.ts';
@@ -180,6 +181,23 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     }
   };
 
+  const formatPushWindow = (owner?: string): string => {
+    try {
+      const stored = loadState(stateDir);
+      const key = owner ?? Object.keys(stored.context_tokens ?? {})[0];
+      const record = key ? stored.context_tokens?.[key] : undefined;
+      if (!record) return '暂无（先给 Bot 发条消息）';
+      const remainingMs = Date.parse(record.updated_at) + 24 * 60 * 60 * 1000 - Date.now();
+      if (!Number.isFinite(remainingMs) || remainingMs <= 0) return '已过期（先给 Bot 发条消息）';
+      const minutes = Math.max(1, Math.floor(remainingMs / 60000));
+      const hours = Math.floor(minutes / 60);
+      const rest = minutes % 60;
+      return hours > 0 ? `剩余 ${hours} 小时 ${rest} 分` : `剩余 ${rest} 分`;
+    } catch {
+      return '—';
+    }
+  };
+
   const syncPanelPhaseFromStatus = (ctx: ExtensionContext): void => {
     if (!panelState) return;
     const creds = loadCredentials(stateDir);
@@ -187,6 +205,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     panelState.status = current;
     panelState.hasCredentials = Boolean(creds);
     panelState.ownerUserId = current.ownerUserId;
+    panelState.pushWindow = formatPushWindow(current.ownerUserId);
     panelState.sessionLabel = currentSessionLabel(ctx);
     panelState.cwd = ctx.cwd;
     if (channel?.status().active) {
@@ -271,6 +290,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       panelState.loginError = undefined;
       panelState.errorText = undefined;
       panelState.ownerUserId = undefined;
+      panelState.pushWindow = undefined;
       panelState.previousPhase = undefined;
       panelState.status = status;
       panelView?.requestRender();
@@ -297,6 +317,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       status: currentStatus,
       hasCredentials: Boolean(loadCredentials(stateDir)),
       ownerUserId: currentStatus.ownerUserId,
+      pushWindow: currentStatus.active ? formatPushWindow(currentStatus.ownerUserId) : undefined,
       errorText: currentStatus.detail.startsWith('错误') ? currentStatus.detail.replace(/^错误：/, '') : undefined,
       sessionLabel: currentSessionLabel(ctx),
       cwd: ctx.cwd,
