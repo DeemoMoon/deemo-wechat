@@ -11,6 +11,7 @@
 
 1. **本地控制接口**（优先，Pi 扩展运行时存在）
    - Unix domain socket：`$STATE_DIR/control.sock`（目录 0700、socket 0600，本机同用户可用）。`STATE_DIR` 默认按当前项目路径解析为 `~/.pi/agent/wechat-ilink/projects/<项目名>-<路径哈希>/`，可用 `WECHAT_ILINK_STATE_DIR` 覆盖；CLI 以运行时的当前工作目录确定项目。
+   - 注意：CLI 的 cwd 必须与 Pi 会话的 cwd 一致（在项目根目录运行，不要在子目录运行）；否则会解析到另一个项目目录，找不到控制 socket 并回退直连。`WECHAT_ILINK_STATE_DIR` 若为相对路径，按调用方 cwd 解析。
    - 使用扩展内存里的实时 Context Token（不读磁盘旧状态）
 2. **直连 CLI**（回退）
    - 无 socket / 连接失败 / 超时 / 本地接口 5xx 时，自动读取 `token.json` + `state.json` 直接调用 iLink `sendmessage`

@@ -34,7 +34,7 @@ pi -e ./src/extension/index.ts  # 临时加载，不改全局配置
 
 ## 行为
 
-- 只有一个 Pi 进程能持有同一个 Bot（状态目录单实例锁）；第二个进程启动提示占用。
+- 同一个项目的状态目录使用单实例锁：同一项目里第二个 Pi 进程启动会提示占用；不同项目目录互不影响。
 - 微信 Inbound 以用户消息进入当前会话（`deliverAs: "followUp"`）；Pi 忙时排队。
 - 收到文本后立即发 typing 与 Ack「收到，处理中，请稍等一会...」；完成后按 ~2000 字切块发回最终回答；失败/无文本回简短说明。
 - 非文本消息回「暂不支持该消息类型」；非 Owner 消息忽略并记日志。
@@ -49,10 +49,12 @@ tmux new-session -d -s pi 'cd /path/to/project && pi'
 # 需要开机自启时写 systemd --user unit，ExecStart 用 tmux 命令即可
 ```
 
-状态目录：默认按当前项目路径分目录 `~/.pi/agent/wechat-ilink/projects/<项目名>-<路径哈希>/`，每个项目独立包含 `token.json`、`config.json`、`state.json`、`lock`、`control.sock`（运行时）和日志 `wechat-ilink.log`；`WECHAT_ILINK_STATE_DIR` 可显式覆盖，`WECHAT_ILINK_LOG_FILE` 可覆盖日志路径。旧版全局目录下的扁平状态文件不再读取，升级后需在项目里重新扫码登录。
+状态目录：默认按当前项目路径分目录 `~/.pi/agent/wechat-ilink/projects/<项目名>-<路径哈希>/`，每个项目独立包含 `token.json`、`config.json`、`state.json`、`lock`、`control.sock`（运行时）和日志 `wechat-ilink.log`；`WECHAT_ILINK_STATE_DIR` 可显式覆盖，`WECHAT_ILINK_LOG_FILE` 可覆盖日志路径。旧版全局目录下的扁平状态文件不再读取，并会在启动时自动清理；升级后需在项目里重新扫码登录。
 
 ## 外部程序触发推送
 
 外部脚本/程序可通过 `wechat-push`（或 `pnpm wechat:push`）发送纯文本 Push：优先调用扩展本地控制接口 `control.sock`（实时 Context Token），不可用时自动回退直连 iLink。支持 `--json`、`--stdin`、`--direct`、`--capabilities`、`--help` 与稳定错误码/退出码。
+
+注意：CLI 默认用运行时的当前工作目录确定项目状态目录，因此要在项目根目录运行（或设置 `WECHAT_ILINK_STATE_DIR`）；子目录会被视为另一个项目。
 
 完整接口契约见 [`docs/external-api.md`](external-api.md)。

@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { MAX_OUTBOUND_CHUNK_CHARS } from '../bridge/chunk.ts';
 import { pushErrorCode, pushText } from '../bridge/push.ts';
-import { createFileLogger, defaultLogFile } from '../log.ts';
-import { resolveStateDir } from '../state/token-store.ts';
+import { createFileLogger, logFileForStateDir } from '../log.ts';
+import { resolveStateDir } from '../state/state-dir.ts';
 
 const API_VERSION = '1';
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -287,7 +287,7 @@ async function main(): Promise<void> {
       }
     }
 
-    const fileLog = createFileLogger(defaultLogFile());
+    const fileLog = createFileLogger(logFileForStateDir(stateDir));
     const log = (message: string) => {
       output.log(message);
       fileLog(message);

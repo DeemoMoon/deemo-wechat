@@ -69,7 +69,7 @@ test('wechat_send tool sends a Push to the Owner with the latest Context Token w
   seedState(stateDir, fake.baseUrl, new Date(now - 60_000).toISOString());
 
   try {
-    const tool = asTestTool(createWechatSendTool({ stateDir, now: () => now }));
+    const tool = asTestTool(createWechatSendTool({ stateDir: () => stateDir, now: () => now }));
     const result = await tool.execute('call-1', { text: '你好，Owner' });
 
     assert.notEqual(result.isError, true);
@@ -92,7 +92,7 @@ test('wechat_send tool chunks long Push text in order', async () => {
   const longText = Array.from({ length: 4500 }, (_, index) => String(index % 10)).join('');
 
   try {
-    const tool = asTestTool(createWechatSendTool({ stateDir, now: () => now }));
+    const tool = asTestTool(createWechatSendTool({ stateDir: () => stateDir, now: () => now }));
     const result = await tool.execute('call-long', { text: longText });
 
     assert.notEqual(result.isError, true);
@@ -115,7 +115,7 @@ test('wechat_send tool returns an explicit error and sends nothing when the Cont
   seedState(stateDir, fake.baseUrl, new Date(now - 25 * 60 * 60 * 1000).toISOString());
 
   try {
-    const tool = asTestTool(createWechatSendTool({ stateDir, now: () => now }));
+    const tool = asTestTool(createWechatSendTool({ stateDir: () => stateDir, now: () => now }));
     const result = await tool.execute('call-expired', { text: 'hello' });
 
     assert.equal(result.isError, true);
@@ -133,7 +133,7 @@ test('wechat_send tool returns an explicit error and sends nothing when no Conte
   seedState(stateDir, fake.baseUrl, undefined);
 
   try {
-    const tool = asTestTool(createWechatSendTool({ stateDir }));
+    const tool = asTestTool(createWechatSendTool({ stateDir: () => stateDir }));
     const result = await tool.execute('call-missing', { text: 'hello' });
 
     assert.equal(result.isError, true);

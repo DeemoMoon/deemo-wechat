@@ -10,6 +10,7 @@ import { startFakeIlink } from './fake-ilink.ts';
 import { startControlServer } from '../src/extension/control-server.ts';
 import { saveConfig } from '../src/state/config-store.ts';
 import { saveState } from '../src/state/state-store.ts';
+import { resolveStateDir } from '../src/state/state-dir.ts';
 import { saveCredentials } from '../src/state/token-store.ts';
 
 const cliPath = fileURLToPath(new URL('../src/cli/push.ts', import.meta.url));
@@ -230,4 +231,23 @@ test('wechat-push --json reports USAGE with exit 2, and supports --help/--versio
   assert.ok(manifest.errorCodes.includes('TOKEN_EXPIRED'));
   assert.equal(manifest.exitCodes.validation, 3);
   assert.equal(manifest.socketPath, join(stateDir, 'control.sock'));
+});
+
+test('wechat-push resolves the project state dir from cwd when no override is set', async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), 'ilink-project-'));
+  const env = { ...process.env };
+  delete env.WECHAT_ILINK_STATE_DIR;
+  delete env.WECHAT_ILINK_LOG_FILE;
+  const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn(process.execPath, [cliPath, '--capabilities'], { cwd: projectDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout!.on('data', (chunk) => (stdout += chunk));
+    child.stderr!.on('data', (chunk) => (stderr += chunk));
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+  assert.equal(result.code, 0, result.stderr);
+  const manifest = JSON.parse(result.stdout);
+  assert.equal(manifest.stateDir, resolveStateDir(projectDir));
+  assert.equal(manifest.socketPath, join(manifest.stateDir, 'control.sock'));
 });

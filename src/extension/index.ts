@@ -6,10 +6,11 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@e
 import { PushError, pushText } from '../bridge/push.ts';
 import { createWechatSendTool } from '../bridge/push-tool.ts';
 import { login } from '../ilink/login.ts';
-import { createFileLogger, type FileLogger } from '../log.ts';
+import { createFileLogger, logFileForStateDir, type FileLogger } from '../log.ts';
 import { removePrivateJson } from '../state/private-json.ts';
 import { loadState } from '../state/state-store.ts';
-import { loadCredentials, resolveStateDir } from '../state/token-store.ts';
+import { cleanupLegacyState, resolveStateDir } from '../state/state-dir.ts';
+import { loadCredentials } from '../state/token-store.ts';
 import { errorMessage } from '../util.ts';
 import { WechatChannel, type ChannelStatus } from './channel.ts';
 import { PANEL_WIDTH, WechatPanel, type PanelPhase, type WechatPanelActions, type WechatPanelState } from './panel.ts';
@@ -45,7 +46,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   let stateDir = resolveStateDir();
   let fileLog: FileLogger | undefined;
   const log = (message: string) => {
-    const logFile = process.env.WECHAT_ILINK_LOG_FILE ?? join(stateDir, 'wechat-ilink.log');
+    const logFile = logFileForStateDir(stateDir);
     if (fileLog && fileLog.path !== logFile) {
       const previous = fileLog;
       fileLog = undefined;
@@ -681,7 +682,16 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   });
 
   pi.on('session_start', async (event, ctx) => {
-    stateDir = resolveStateDir(ctx.cwd);
+    const nextStateDir = resolveStateDir(ctx.cwd);
+    if (nextStateDir !== stateDir) {
+      if (channel) await stopChannel();
+      await stopControlServer();
+      stateDir = nextStateDir;
+    }
+    if (!process.env.WECHAT_ILINK_STATE_DIR?.trim()) {
+      const removed = cleanupLegacyState(undefined, log);
+      if (removed.length > 0) log(`已清理旧版状态文件：${removed.join(', ')}`);
+    }
     activeCtx = ctx;
     disposed = false;
     busy = false;

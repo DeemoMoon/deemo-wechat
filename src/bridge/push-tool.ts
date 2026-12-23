@@ -8,7 +8,7 @@ const parameters = Type.Object({
 });
 
 export interface WechatSendToolOptions {
-  stateDir: string | (() => string);
+  stateDir: () => string;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -24,9 +24,8 @@ export function createWechatSendTool(
     parameters,
     async execute(_toolCallId, params, signal) {
       try {
-        const stateDir = typeof options.stateDir === 'function' ? options.stateDir() : options.stateDir;
         const result = await pushText({
-          stateDir,
+          stateDir: options.stateDir(),
           text: params.text,
           now: options.now,
           log: options.log,
