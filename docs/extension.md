@@ -29,7 +29,7 @@ pi -e ./src/extension/index.ts
 
 ## 行为
 
-- 模型侧另有内置工具 `wechat_send(text)`（不出现在 `/` 命令列表），用于主动 Push；人工/脚本推送用 `pnpm ilink:push "文本"`。
+- 模型侧另有内置工具 `wechat_send(text)`（不出现在 `/` 命令列表），用于主动 Push。
 
 - 只有一个 Pi 进程能持有同一个 Bot（状态目录里的单实例锁）；第二个进程启动会提示占用。
 - 微信消息以用户消息进入当前会话（`deliverAs: "followUp"`）；Pi 忙时排队。
@@ -46,5 +46,5 @@ tmux new-session -d -s pi 'cd /home/sunqiulei && pi'
 # 需要开机自启时写 systemd --user unit，ExecStart 用 tmux 命令即可
 ```
 
-日志在 `~/.pi/agent/wechat-ilink/wechat-ilink.log`（或 `WECHAT_ILINK_LOG_FILE` 覆盖；`pnpm ilink:logs` 查看尾部）。
+日志在 `~/.pi/agent/wechat-ilink/wechat-ilink.log`（或 `WECHAT_ILINK_LOG_FILE` 覆盖）。
 

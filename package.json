@@ -4,8 +4,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "ilink:push": "node src/cli/push.ts",
-    "ilink:logs": "node src/cli/logs.ts",
     "check": "tsc --noEmit && node --test test/*.test.ts",
     "prepare": "node scripts/install-hooks.mjs"
   },

@@ -35,9 +35,3 @@ export function createFileLogger(file: string = defaultLogFile(), maxBytes: numb
   return logger;
 }
 
-export function readLogTail(file: string, lines = 100): string {
-  if (!existsSync(file)) return '';
-  const content = readFileSync(file, 'utf8').trimEnd();
-  if (!content) return '';
-  return content.split('\n').slice(-lines).join('\n');
-}

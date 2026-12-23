@@ -12,7 +12,7 @@ A user message containing only a `<skill name="...">` block means: run that skil
 - WeChat iLink Bot protocol notes and source links: `docs/ilink.md`
 - Pi extension (main usage, WeChat = current Pi session): `docs/extension.md`
 - Review standards: `CODING_STANDARDS.md`
-- Runtime logs: `~/.pi/agent/wechat-ilink/wechat-ilink.log` (`pnpm ilink:logs` prints the tail)
+- Runtime logs: `~/.pi/agent/wechat-ilink/wechat-ilink.log`
 
 ## Agent skills
 
