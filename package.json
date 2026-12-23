@@ -25,5 +25,13 @@
     "ignoredBuiltDependencies": [
       "protobufjs"
     ]
+  },
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/extension/index.ts"
+    ]
   }
 }

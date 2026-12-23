@@ -1,0 +1,205 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startFakeIlink, type FakeIlink } from './fake-ilink.ts';
+import { WechatChannel } from '../src/extension/channel.ts';
+import { loadConfig } from '../src/state/config-store.ts';
+import { acquireLock, releaseLock } from '../src/state/lock.ts';
+import { loadState } from '../src/state/state-store.ts';
+
+function textMessage(from: string, text: string, contextToken: string, extra: Record<string, unknown> = {}) {
+  return {
+    from_user_id: from,
+    to_user_id: 'bot@im.bot',
+    message_type: 1,
+    message_state: 2,
+    context_token: contextToken,
+    item_list: [{ type: 1, text_item: { text } }],
+    ...extra,
+  };
+}
+
+function sentMessages(fake: FakeIlink) {
+  return fake.requests
+    .filter((r) => r.path === '/ilink/bot/sendmessage')
+    .map((r) => r.body.msg as { to_user_id: string; context_token: string; item_list: Array<{ text_item?: { text?: string } }> });
+}
+
+function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve, reject) => {
+    const tick = () => {
+      if (predicate()) return resolve();
+      if (Date.now() > deadline) return reject(new Error('timed out waiting for condition'));
+      setTimeout(tick, 10);
+    };
+    tick();
+  });
+}
+
+function fakeHost() {
+  const host = {
+    busy: false,
+    injected: [] as string[],
+    isBusy() {
+      return host.busy;
+    },
+    injectInbound(text: string) {
+      host.injected.push(text);
+      host.busy = true;
+    },
+  };
+  return host;
+}
+
+async function startChannelForTest(fake: FakeIlink, stateDir: string, host = fakeHost()) {
+  const channel = new WechatChannel({
+    baseUrl: fake.baseUrl,
+    botToken: 'tok-test',
+    stateDir,
+    host,
+    pollIntervalMs: 5,
+  });
+  await channel.start();
+  return { channel, host };
+}
+
+test('channel injects Inbound text into the host session and sends the settled reply back with typing', async () => {
+  const fake = await startFakeIlink({ updates: [{ msgs: [textMessage('owner@im.wechat', '你好', 'ctx-1')], cursor: 'cur-1' }] });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { channel, host } = await startChannelForTest(fake, stateDir);
+
+  try {
+    await waitFor(() => host.injected.length === 1);
+    assert.deepEqual(host.injected, ['你好']);
+    await waitFor(() => sentMessages(fake).length >= 1);
+    assert.equal(sentMessages(fake)[0].item_list[0].text_item?.text, '收到，处理中…');
+
+    host.busy = false;
+    await channel.onAgentSettled('Pi 回复：你好');
+    await waitFor(() => sentMessages(fake).length >= 2);
+
+    const sent = sentMessages(fake);
+    assert.equal(sent[1].item_list[0].text_item?.text, 'Pi 回复：你好');
+    assert.ok(sent.every((m) => m.context_token === 'ctx-1' && m.to_user_id === 'owner@im.wechat'));
+    assert.equal(loadConfig(stateDir).owner_user_id, 'owner@im.wechat');
+    assert.equal(loadState(stateDir).context_tokens?.['owner@im.wechat']?.context_token, 'ctx-1');
+    const typing = fake.requests.filter((r) => r.path === '/ilink/bot/sendtyping');
+    assert.ok(typing.some((r) => r.body.status === 1 && r.body.ilink_user_id === 'owner@im.wechat'));
+    assert.ok(typing.some((r) => r.body.status === 2));
+    assert.equal(loadState(stateDir).cursor, 'cur-1');
+  } finally {
+    await channel.stop();
+    await fake.close();
+  }
+});
+
+test('channel queues Inbound while the host is busy and injects the next after settle', async () => {
+  const fake = await startFakeIlink({
+    updates: [
+      {
+        msgs: [textMessage('owner@im.wechat', '第一条', 'ctx-1'), textMessage('owner@im.wechat', '第二条', 'ctx-2')],
+        cursor: 'cur-1',
+      },
+    ],
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { channel, host } = await startChannelForTest(fake, stateDir);
+
+  try {
+    await waitFor(() => host.injected.length === 1);
+    assert.deepEqual(host.injected, ['第一条']);
+    host.busy = false;
+    await channel.onAgentSettled('回复一');
+    await waitFor(() => host.injected.length === 2);
+    assert.deepEqual(host.injected, ['第一条', '第二条']);
+    host.busy = false;
+    await channel.onAgentSettled('回复二');
+    await waitFor(() => sentMessages(fake).some((m) => m.item_list[0].text_item?.text === '回复二'));
+    assert.equal(sentMessages(fake).find((m) => m.item_list[0].text_item?.text === '回复二')?.context_token, 'ctx-2');
+  } finally {
+    await channel.stop();
+    await fake.close();
+  }
+});
+
+test('channel ignores duplicates and non-Owner Inbound, and answers non-text with a notice', async () => {
+  const image = {
+    from_user_id: 'owner@im.wechat',
+    to_user_id: 'bot@im.bot',
+    message_type: 1,
+    message_state: 2,
+    context_token: 'ctx-img',
+    item_list: [{ type: 2, image_item: {} }],
+  };
+  const fake = await startFakeIlink({
+    updates: [
+      { msgs: [textMessage('owner@im.wechat', 'first', 'ctx-1', { message_id: 'dup-1' })], cursor: 'cur-1' },
+      {
+        msgs: [
+          textMessage('owner@im.wechat', 'first', 'ctx-1', { message_id: 'dup-1' }),
+          textMessage('intruder@im.wechat', 'hack', 'ctx-2'),
+          image,
+        ],
+        cursor: 'cur-2',
+      },
+    ],
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { channel, host } = await startChannelForTest(fake, stateDir);
+
+  try {
+    await waitFor(() => host.injected.length === 1);
+    host.busy = false;
+    await channel.onAgentSettled('ok');
+    await waitFor(() => sentMessages(fake).some((m) => m.item_list[0].text_item?.text === '暂不支持该消息类型'));
+    assert.deepEqual(host.injected, ['first']);
+    assert.equal(sentMessages(fake).filter((m) => m.context_token === 'ctx-2').length, 0);
+    const notice = sentMessages(fake).find((m) => m.item_list[0].text_item?.text === '暂不支持该消息类型');
+    assert.equal(notice?.context_token, 'ctx-img');
+  } finally {
+    await channel.stop();
+    await fake.close();
+  }
+});
+
+test('channel sends a failure notice when the host produces no text, and releases the lock on stop', async () => {
+  const fake = await startFakeIlink({ updates: [{ msgs: [textMessage('owner@im.wechat', '你好', 'ctx-empty')], cursor: 'cur-1' }] });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { channel, host } = await startChannelForTest(fake, stateDir);
+
+  try {
+    await waitFor(() => host.injected.length === 1);
+    host.busy = false;
+    await channel.onAgentSettled('   ');
+    await waitFor(() => sentMessages(fake).some((m) => m.item_list[0].text_item?.text === '处理失败：没有生成文本回复'));
+    await channel.stop();
+    acquireLock(stateDir);
+    releaseLock(stateDir);
+  } finally {
+    await channel.stop().catch(() => {});
+    await fake.close();
+  }
+});
+
+test('a second channel cannot poll the same Bot while the lock is held', async () => {
+  const fake = await startFakeIlink({ updates: [] });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const first = await startChannelForTest(fake, stateDir);
+  const second = new WechatChannel({
+    baseUrl: fake.baseUrl,
+    botToken: 'tok-test',
+    stateDir,
+    host: fakeHost(),
+    pollIntervalMs: 5,
+  });
+
+  try {
+    await assert.rejects(second.start(), /另一个实例/);
+  } finally {
+    await first.channel.stop();
+    await fake.close();
+  }
+});
