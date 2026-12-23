@@ -4,7 +4,7 @@ import { errorMessage } from '../util.ts';
 import { pushText } from './push.ts';
 
 const parameters = Type.Object({
-  text: Type.String({ description: '要发送的文本' }),
+  text: Type.String({ description: 'Text to send' }),
 });
 
 export interface WechatSendToolOptions {
@@ -19,7 +19,7 @@ export function createWechatSendTool(
   return {
     name: 'wechat_send',
     label: 'WeChat Send',
-    description: '向 Owner 发送微信 Push。',
+    description: 'Send a WeChat Push to the Owner',
     parameters,
     async execute(_toolCallId, params, signal) {
       try {

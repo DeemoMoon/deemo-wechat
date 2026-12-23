@@ -564,7 +564,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'list_sessions',
     label: 'List Sessions',
-    description: '列出可切换的 Pi 会话（id、名称、工作目录）。',
+    description: 'List switchable Pi sessions (id, name, cwd)',
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
       const sessions = await listSessions({ onWarn: log });
@@ -576,10 +576,12 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'create_session',
     label: 'Create Session',
-    description: '新建 Pi 会话，本轮结束后切换过去。',
+    description: 'Create a Pi session and switch to it after this turn',
     parameters: Type.Object({
-      cwd: Type.Optional(Type.String({ description: '新会话工作目录（默认当前 cwd，须已存在，支持 ~/…）' })),
-      name: Type.Optional(Type.String({ description: '可选的会话名称' })),
+      cwd: Type.Optional(
+        Type.String({ description: 'New session working directory (defaults to current cwd; must exist; supports ~/...)' }),
+      ),
+      name: Type.Optional(Type.String({ description: 'Optional session name' })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const shouldPush = activeRunIsChannel || Boolean(channel?.status().active);
@@ -607,9 +609,9 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'switch_session',
     label: 'Switch Session',
-    description: '切换到指定 Pi 会话，本轮结束后生效。',
+    description: 'Switch to a Pi session after this turn',
     parameters: Type.Object({
-      session: Type.String({ description: '会话 id、id 前缀、名称或 .jsonl 路径' }),
+      session: Type.String({ description: 'Session id, id prefix, name, or .jsonl path' }),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
       const shouldPush = activeRunIsChannel || Boolean(channel?.status().active);
