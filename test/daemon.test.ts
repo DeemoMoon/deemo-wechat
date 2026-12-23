@@ -153,9 +153,26 @@ test('daemon replies to an Owner text message through Pi with typing and ack', a
     assert.equal(sent[0].item_list[0].text_item?.text, '收到，处理中…');
     assert.equal(sent[1].item_list[0].text_item?.text, 'Pi 回复：你好');
     assert.ok(sent.every((m) => m.context_token === 'ctx-1' && m.to_user_id === 'owner@im.wechat'));
-    const typing = fakeIlink.requests.find((r) => r.path === '/ilink/bot/sendtyping');
-    assert.ok(typing);
-    assert.equal(typing.body.typing_ticket, 'ticket-1');
+    const rawSent = fakeIlink.requests
+      .filter((r) => r.path === '/ilink/bot/sendmessage')
+      .map((r) => r.body.msg as any);
+    assert.ok(
+      rawSent.every(
+        (m) => m.from_user_id === '' && m.message_type === 2 && m.message_state === 2 && typeof m.client_id === 'string' && m.client_id.length > 0,
+      ),
+    );
+    assert.notEqual(rawSent[0].client_id, rawSent[1].client_id);
+    assert.equal(fakeIlink.requests.find((r) => r.path === '/ilink/bot/sendmessage')?.body.base_info?.channel_version, '2.4.8');
+    const configRequest = fakeIlink.requests.find((r) => r.path === '/ilink/bot/getconfig');
+    assert.ok(configRequest);
+    assert.equal(configRequest.body.ilink_user_id, 'owner@im.wechat');
+    assert.equal(configRequest.body.context_token, 'ctx-1');
+    const typingRequests = fakeIlink.requests.filter((r) => r.path === '/ilink/bot/sendtyping');
+    assert.ok(typingRequests.some((r) => r.body.status === 1));
+    assert.ok(typingRequests.some((r) => r.body.status === 2));
+    assert.ok(
+      typingRequests.every((r) => r.body.ilink_user_id === 'owner@im.wechat' && r.body.typing_ticket === 'ticket-1'),
+    );
     const authed = fakeIlink.requests.filter((r) => r.path !== '/ilink/bot/get_bot_qrcode' && r.path !== '/ilink/bot/get_qrcode_status');
     assert.ok(authed.every((r) => r.headers.authorization === 'Bearer tok-test'));
     assert.ok(authed.every((r) => r.headers.authorizationtype === 'ilink_bot_token' && r.headers['x-wechat-uin']));

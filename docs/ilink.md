@@ -89,3 +89,13 @@ POST /ilink/bot/getupdates
 - 协议概念（WeiLink SDK 文档）：https://weilink.readthedocs.io/zh-cn/latest/usage/concepts/
 - 长轮询 + Context Token 解析：https://blog.want.biz/post/1778027214969
 - Python SDK：https://github.com/zongrongjin/weixin-ilink
+
+## 实测修正（真实服务联调）
+
+按腾讯官方协议文档（https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md）修正：
+
+- **get_bot_qrcode**：应为 `POST /ilink/bot/get_bot_qrcode?bot_type=3`，请求体 `{ "local_token_list": [] }`。
+- **sendMessage**：`msg` 必须带 `from_user_id: ""` 和**每条消息唯一**的 `client_id`，顶层带 `base_info: { channel_version, bot_agent }`。缺 `client_id` 时服务端仍返回 200 和 `message_id`，但只有第一条可能送达，后续被当作重复消息丢弃（Context Token 本身可复用）。
+- **getConfig**：请求体需要 `ilink_user_id`（可带 `context_token`）与 `base_info`，否则返回 `ret: -2`；响应 `typing_ticket`。
+- **sendTyping**：请求体是 `{ ilink_user_id, typing_ticket, status, base_info }`，`status` 1=正在输入、2=取消输入；不是 `to_user_id/context_token`。
+- `getUpdates` 响应除 `ret` 外还可能带 `errcode`；`-14` 表示账号会话暂停一小时。

@@ -1,9 +1,18 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 
 export const MESSAGE_TYPE_USER = 1;
 export const MESSAGE_TYPE_BOT = 2;
 export const MESSAGE_STATE_FINISH = 2;
 export const ITEM_TYPE_TEXT = 1;
+export const TYPING_STATUS_START = 1;
+export const TYPING_STATUS_STOP = 2;
+
+const CHANNEL_VERSION = '2.4.8';
+const BOT_AGENT = 'wechat-ilink-bot/0.1.0';
+
+function baseInfo() {
+  return { channel_version: CHANNEL_VERSION, bot_agent: BOT_AGENT };
+}
 
 export interface LoginQr {
   qrcode: string;
@@ -69,6 +78,9 @@ function checkBusinessError(body: any, label: string): void {
   if (typeof body?.ret === 'number' && body.ret !== 0) {
     throw new IlinkApiError(`${label}：ret ${body.ret}`, body.ret);
   }
+  if (typeof body?.errcode === 'number' && body.errcode !== 0) {
+    throw new IlinkApiError(`${label}：errcode ${body.errcode}`, body.errcode);
+  }
 }
 
 function checkHttpStatus(res: Response, label: string): void {
@@ -79,20 +91,19 @@ function checkHttpStatus(res: Response, label: string): void {
   throw new Error(`${label}：HTTP ${res.status}`);
 }
 
-async function getJson<T>(url: string, label: string): Promise<T> {
-  const res = await fetch(url, { headers: ilinkHeaders() });
-  checkHttpStatus(res, label);
-  const body = (await res.json()) as T;
-  checkBusinessError(body, label);
-  return body;
+interface RequestOptions {
+  method: 'GET' | 'POST';
+  botToken?: string;
+  body?: unknown;
+  signal?: AbortSignal;
 }
 
-async function postJson<T>(url: string, botToken: string, payload: unknown, label: string, signal?: AbortSignal): Promise<T> {
+async function requestJson<T>(url: string, options: RequestOptions, label: string): Promise<T> {
   const res = await fetch(url, {
-    method: 'POST',
-    headers: ilinkHeaders(botToken),
-    body: JSON.stringify(payload),
-    signal,
+    method: options.method,
+    headers: ilinkHeaders(options.botToken),
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
   checkHttpStatus(res, label);
   const body = (await res.json()) as T;
@@ -101,8 +112,9 @@ async function postJson<T>(url: string, botToken: string, payload: unknown, labe
 }
 
 export async function fetchLoginQr(baseUrl: string): Promise<LoginQr> {
-  const body = await getJson<{ qrcode?: string; qrcode_img_content?: string }>(
+  const body = await requestJson<{ qrcode?: string; qrcode_img_content?: string }>(
     `${normalizeBase(baseUrl)}/ilink/bot/get_bot_qrcode?bot_type=3`,
+    { method: 'POST', body: { local_token_list: [] } },
     '获取登录二维码失败',
   );
   if (!body.qrcode) throw new Error('获取登录二维码失败：响应缺少 qrcode');
@@ -110,8 +122,9 @@ export async function fetchLoginQr(baseUrl: string): Promise<LoginQr> {
 }
 
 export async function pollLoginStatus(baseUrl: string, qrcode: string): Promise<LoginStatus> {
-  const body = await getJson<{ status?: string; bot_token?: string; baseurl?: string }>(
+  const body = await requestJson<{ status?: string; bot_token?: string; baseurl?: string }>(
     `${normalizeBase(baseUrl)}/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qrcode)}`,
+    { method: 'GET' },
     '轮询扫码状态失败',
   );
   const raw = body.status ?? 'waiting';
@@ -162,12 +175,15 @@ export async function getUpdates(
 ): Promise<UpdatesResult> {
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-  const body = await postJson<{ msgs?: any[]; get_updates_buf?: string }>(
+  const body = await requestJson<{ msgs?: any[]; get_updates_buf?: string }>(
     `${normalizeBase(baseUrl)}/ilink/bot/getupdates`,
-    botToken,
-    { get_updates_buf: cursor, base_info: { channel_version: '1.0.2' } },
+    {
+      method: 'POST',
+      botToken,
+      body: { get_updates_buf: cursor, base_info: baseInfo() },
+      signal: requestSignal,
+    },
     '接收消息失败',
-    requestSignal,
   );
   return {
     msgs: (body.msgs ?? []).map(toInbound),
@@ -180,16 +196,22 @@ export async function sendMessage(
   botToken: string,
   params: { toUserId: string; text: string; contextToken: string },
 ): Promise<void> {
-  await postJson(
+  await requestJson(
     `${normalizeBase(baseUrl)}/ilink/bot/sendmessage`,
-    botToken,
     {
-      msg: {
-        to_user_id: params.toUserId,
-        message_type: MESSAGE_TYPE_BOT,
-        message_state: MESSAGE_STATE_FINISH,
-        context_token: params.contextToken,
-        item_list: [{ type: ITEM_TYPE_TEXT, text_item: { text: params.text } }],
+      method: 'POST',
+      botToken,
+      body: {
+        msg: {
+          from_user_id: '',
+          to_user_id: params.toUserId,
+          client_id: `bot-${randomUUID()}`,
+          message_type: MESSAGE_TYPE_BOT,
+          message_state: MESSAGE_STATE_FINISH,
+          context_token: params.contextToken,
+          item_list: [{ type: ITEM_TYPE_TEXT, text_item: { text: params.text } }],
+        },
+        base_info: baseInfo(),
       },
     },
     '发送消息失败',
@@ -199,25 +221,40 @@ export async function sendMessage(
 export async function sendTyping(
   baseUrl: string,
   botToken: string,
-  params: { toUserId: string; contextToken: string; typingTicket?: string },
+  params: { ilinkUserId: string; typingTicket: string; status: typeof TYPING_STATUS_START | typeof TYPING_STATUS_STOP },
 ): Promise<void> {
-  await postJson(
+  await requestJson(
     `${normalizeBase(baseUrl)}/ilink/bot/sendtyping`,
-    botToken,
     {
-      to_user_id: params.toUserId,
-      context_token: params.contextToken,
-      ...(params.typingTicket ? { typing_ticket: params.typingTicket } : {}),
+      method: 'POST',
+      botToken,
+      body: {
+        ilink_user_id: params.ilinkUserId,
+        typing_ticket: params.typingTicket,
+        status: params.status,
+        base_info: baseInfo(),
+      },
     },
     '发送输入状态失败',
   );
 }
 
-export async function getConfig(baseUrl: string, botToken: string): Promise<{ typingTicket?: string }> {
-  const body = await postJson<{ typing_ticket?: string }>(
+export async function getConfig(
+  baseUrl: string,
+  botToken: string,
+  params: { ilinkUserId: string; contextToken?: string },
+): Promise<{ typingTicket?: string }> {
+  const body = await requestJson<{ ret?: number; typing_ticket?: string }>(
     `${normalizeBase(baseUrl)}/ilink/bot/getconfig`,
-    botToken,
-    { base_info: { channel_version: '1.0.2' } },
+    {
+      method: 'POST',
+      botToken,
+      body: {
+        ilink_user_id: params.ilinkUserId,
+        ...(params.contextToken ? { context_token: params.contextToken } : {}),
+        base_info: baseInfo(),
+      },
+    },
     '获取配置失败',
   );
   return { typingTicket: body.typing_ticket };

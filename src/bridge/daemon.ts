@@ -1,6 +1,8 @@
 import {
   ITEM_TYPE_TEXT,
   MESSAGE_TYPE_USER,
+  TYPING_STATUS_START,
+  TYPING_STATUS_STOP,
   IlinkApiError,
   getConfig,
   getUpdates,
@@ -66,7 +68,6 @@ interface MessageContext {
   config: BotConfig;
   getAgent: (ownerUserId: string) => Promise<AgentHandle>;
   recordContextToken: (ownerUserId: string, contextToken: string, at: Date) => void;
-  typingTicket?: string;
   log: (message: string) => void;
 }
 
@@ -105,18 +106,27 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
     return;
   }
 
-  const sendTypingNow = async () => {
+  let typingTicket: string | undefined;
+  try {
+    typingTicket = (
+      await getConfig(ctx.baseUrl, ctx.botToken, { ilinkUserId: msg.fromUserId, contextToken })
+    ).typingTicket;
+  } catch (error) {
+    ctx.log(`获取 typing ticket 失败：${errorMessage(error)}`);
+  }
+  const sendTypingStatus = async (status: typeof TYPING_STATUS_START | typeof TYPING_STATUS_STOP) => {
+    if (!typingTicket) return;
     try {
       await sendTyping(ctx.baseUrl, ctx.botToken, {
-        toUserId: msg.fromUserId,
-        contextToken,
-        typingTicket: ctx.typingTicket,
+        ilinkUserId: msg.fromUserId,
+        typingTicket,
+        status,
       });
     } catch (error) {
       ctx.log(`发送 typing 失败：${errorMessage(error)}`);
     }
   };
-  await sendTypingNow();
+  await sendTypingStatus(TYPING_STATUS_START);
   try {
     await outbound(ACK_TEXT);
   } catch (error) {
@@ -124,7 +134,7 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
   }
 
   let reply: string | undefined;
-  const typingTimer = setInterval(() => void sendTypingNow(), 5000);
+  const typingTimer = setInterval(() => void sendTypingStatus(TYPING_STATUS_START), 5000);
   typingTimer.unref?.();
   try {
     const agent = await ctx.getAgent(msg.fromUserId);
@@ -135,6 +145,7 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
     return;
   } finally {
     clearInterval(typingTimer);
+    await sendTypingStatus(TYPING_STATUS_STOP);
   }
   if (!reply?.trim()) {
     ctx.log('Pi 没有生成文本输出');
@@ -207,12 +218,6 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
       agents.set(ownerUserId, created);
       return created;
     };
-    let typingTicket: string | undefined;
-    try {
-      typingTicket = (await getConfig(baseUrl, botToken)).typingTicket;
-    } catch (error) {
-      log(`获取 typing ticket 失败：${errorMessage(error)}`);
-    }
     const context: MessageContext = {
       baseUrl,
       botToken,
@@ -220,7 +225,6 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
       config,
       getAgent,
       recordContextToken,
-      typingTicket,
       log,
     };
 
