@@ -6,10 +6,16 @@ export interface ContextTokenRecord {
   updated_at: string;
 }
 
+export interface ReminderState {
+  reminded_for?: string;
+  awaiting_refresh?: boolean;
+}
+
 export interface BotState {
   cursor: string;
   processed_fingerprints: string[];
   context_tokens?: Record<string, ContextTokenRecord>;
+  reminder?: ReminderState;
 }
 
 export const MAX_PROCESSED_FINGERPRINTS = 200;
@@ -30,12 +36,21 @@ export function loadState(dir: string): BotState {
   const stored = readPrivateJson<Partial<BotState>>(dir, 'state.json');
   if (!stored) return { cursor: '', processed_fingerprints: [] };
   const contextTokens = loadContextTokens(stored.context_tokens);
+  const rawReminder = (stored as Partial<BotState>).reminder;
+  const reminder: ReminderState | undefined =
+    rawReminder && typeof rawReminder === 'object'
+      ? {
+          ...(typeof rawReminder.reminded_for === 'string' ? { reminded_for: rawReminder.reminded_for } : {}),
+          ...(typeof rawReminder.awaiting_refresh === 'boolean' ? { awaiting_refresh: rawReminder.awaiting_refresh } : {}),
+        }
+      : undefined;
   return {
     cursor: typeof stored.cursor === 'string' ? stored.cursor : '',
     processed_fingerprints: Array.isArray(stored.processed_fingerprints)
       ? stored.processed_fingerprints.filter((value): value is string => typeof value === 'string')
       : [],
     ...(contextTokens ? { context_tokens: contextTokens } : {}),
+    ...(reminder && (reminder.reminded_for !== undefined || reminder.awaiting_refresh !== undefined) ? { reminder } : {}),
   };
 }
 
@@ -45,6 +60,9 @@ export function saveState(dir: string, state: BotState): void {
     processed_fingerprints: state.processed_fingerprints,
     ...(state.context_tokens && Object.keys(state.context_tokens).length > 0
       ? { context_tokens: state.context_tokens }
+      : {}),
+    ...(state.reminder && (state.reminder.reminded_for !== undefined || state.reminder.awaiting_refresh !== undefined)
+      ? { reminder: state.reminder }
       : {}),
   });
 }
@@ -87,8 +105,27 @@ export class BotStateStore {
     return this.state.processed_fingerprints;
   }
 
+  get reminder(): ReminderState | undefined {
+    return this.state.reminder;
+  }
+
+  getContextToken(ownerUserId: string): ContextTokenRecord | undefined {
+    return this.state.context_tokens?.[ownerUserId];
+  }
+
   isProcessed(fingerprint: string): boolean {
     return this.state.processed_fingerprints.includes(fingerprint);
+  }
+
+  markReminderSent(updatedAt: string): void {
+    this.state.reminder = { reminded_for: updatedAt, awaiting_refresh: true };
+    this.touch();
+  }
+
+  clearReminder(): void {
+    if (!this.state.reminder) return;
+    delete this.state.reminder;
+    this.touch();
   }
 
   rememberProcessed(fingerprint: string): void {
@@ -132,6 +169,7 @@ export class BotStateStore {
         cursor: this.state.cursor,
         processed_fingerprints: [...this.state.processed_fingerprints],
         ...(this.state.context_tokens ? { context_tokens: { ...this.state.context_tokens } } : {}),
+        ...(this.state.reminder ? { reminder: { ...this.state.reminder } } : {}),
       };
       try {
         await writePrivateJsonAsync(this.dir, 'state.json', snapshot);

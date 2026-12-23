@@ -9,6 +9,8 @@ import { loadConfig } from '../src/state/config-store.ts';
 import { acquireLock, releaseLock } from '../src/state/lock.ts';
 import { saveCredentials } from '../src/state/token-store.ts';
 import { pushText } from '../src/bridge/push.ts';
+import { saveConfig } from '../src/state/config-store.ts';
+import { saveState } from '../src/state/state-store.ts';
 
 function textMessage(from: string, text: string, contextToken: string, extra: Record<string, unknown> = {}) {
   return {
@@ -270,3 +272,51 @@ test('Push immediately after an Inbound sees the fresh Context Token', async () 
   }
 });
 
+
+test('expiry reminder is sent once, refresh reply is consumed, confirmed, and not forwarded to Pi', async () => {
+  const localNow = new Date(2026, 5, 15, 10, 0, 0).getTime();
+  const updatedAt = new Date(localNow - 20 * 60 * 60 * 1000).toISOString();
+  const fake = await startFakeIlink({ updates: [] });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  saveCredentials(stateDir, { botToken: 'tok-test', baseUrl: fake.baseUrl, savedAt: new Date().toISOString() });
+  saveConfig(stateDir, { owner_user_id: 'owner@im.wechat' });
+  saveState(stateDir, {
+    cursor: '',
+    processed_fingerprints: [],
+    context_tokens: { 'owner@im.wechat': { context_token: 'ctx-old', updated_at: updatedAt } },
+  });
+  const host = fakeHost();
+  const channel = new WechatChannel({
+    baseUrl: fake.baseUrl,
+    botToken: 'tok-test',
+    stateDir,
+    host,
+    pollIntervalMs: 5,
+    reminderTickMs: 5,
+    now: () => localNow,
+  });
+  try {
+    await channel.start();
+    await waitFor(() =>
+      sentMessages(fake).some((m) =>
+        (m.item_list[0].text_item?.text ?? '').includes('4 小时后会话过期，无法再继续接收消息推送，如果需要接收消息推送，请回复任意内容延长会话时间。'),
+      ),
+    );
+    const reminder = sentMessages(fake).find((m) => (m.item_list[0].text_item?.text ?? '').includes('后会话过期'));
+    assert.equal(reminder?.context_token, 'ctx-old');
+
+    fake.pushUpdate({ msgs: [textMessage('owner@im.wechat', '1', 'ctx-new')] });
+    await waitFor(() => sentMessages(fake).some((m) => m.item_list[0].text_item?.text === '已成功延长会话时间'));
+    const confirm = sentMessages(fake).find((m) => m.item_list[0].text_item?.text === '已成功延长会话时间');
+    assert.equal(confirm?.context_token, 'ctx-new');
+    assert.equal(host.injected.length, 0, 'refresh reply must not be forwarded to Pi');
+
+    fake.pushUpdate({ msgs: [textMessage('owner@im.wechat', 'hello', 'ctx-3')] });
+    await waitFor(() => host.injected.length === 1);
+    assert.deepEqual(host.injected, ['hello']);
+    assert.equal(sentMessages(fake).filter((m) => (m.item_list[0].text_item?.text ?? '').includes('后会话过期')).length, 1);
+  } finally {
+    await channel.stop().catch(() => {});
+    await fake.close();
+  }
+});

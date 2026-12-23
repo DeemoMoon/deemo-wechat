@@ -15,6 +15,13 @@ import { loadConfig, saveConfig, type BotConfig } from '../state/config-store.ts
 import { acquireLock, releaseLock } from '../state/lock.ts';
 import { BotStateStore } from '../state/state-store.ts';
 import { errorMessage, sleep } from '../util.ts';
+import {
+  REFRESH_CONFIRM_TEXT,
+  SESSION_WINDOW_MS,
+  formatRemaining,
+  reminderText,
+  shouldSendReminder,
+} from './expiry.ts';
 import { InboundLedger, type LedgerItem } from './ledger.ts';
 
 export interface ChannelHost {
@@ -38,6 +45,8 @@ export interface ChannelOptions {
   pollIntervalMs?: number;
   retryDelayMs?: number;
   maxQueue?: number;
+  reminderTickMs?: number;
+  now?: () => number;
 }
 
 const ACK_TEXT = '收到，处理中，请稍等一会...';
@@ -68,6 +77,8 @@ export class WechatChannel {
   private loopPromise?: Promise<void>;
   private pumpPromise?: Promise<void>;
   private pumpTimer?: ReturnType<typeof setTimeout>;
+  private reminderTimer?: ReturnType<typeof setInterval>;
+  private reminderBusy = false;
   private typingTimer?: ReturnType<typeof setTimeout>;
   private typingTickets = new Map<string, { ticket: string; fetchedAt: number }>();
   private config: BotConfig = {};
@@ -122,6 +133,7 @@ export class WechatChannel {
     this.detail = '已连接，等待 Inbound';
     this.emitStatus();
     this.log(`微信通道已启动（${this.options.baseUrl}）`);
+    this.startReminderTimer();
     this.loopPromise = this.pollLoop().catch((error) => this.handleFatal(error));
   }
 
@@ -164,6 +176,59 @@ export class WechatChannel {
     if (this.pumpTimer) {
       clearTimeout(this.pumpTimer);
       this.pumpTimer = undefined;
+    }
+    if (this.reminderTimer) {
+      clearInterval(this.reminderTimer);
+      this.reminderTimer = undefined;
+    }
+  }
+
+  private nowMs(): number {
+    return this.options.now?.() ?? Date.now();
+  }
+
+  private startReminderTimer(): void {
+    if (this.reminderTimer) return;
+    const tick = this.options.reminderTickMs ?? 60_000;
+    this.reminderTimer = setInterval(() => void this.maybeSendReminder(), tick);
+    this.reminderTimer.unref?.();
+    void this.maybeSendReminder();
+  }
+
+  private async maybeSendReminder(): Promise<void> {
+    if (this.reminderBusy || this.stopController.signal.aborted || !this.store) return;
+    const owner = this.config.owner_user_id;
+    if (!owner) return;
+    const record = this.store.getContextToken(owner);
+    if (!record) return;
+    const reminder = this.store.reminder;
+    if (reminder?.awaiting_refresh) return;
+    const now = this.nowMs();
+    if (!shouldSendReminder(record.updated_at, now, reminder?.reminded_for)) return;
+    this.reminderBusy = true;
+    try {
+      const remaining = Date.parse(record.updated_at) + SESSION_WINDOW_MS - now;
+      const text = reminderText(remaining);
+      await sendMessage(
+        this.options.baseUrl,
+        this.options.botToken,
+        { toUserId: owner, text, contextToken: record.context_token },
+        { signal: this.stopController.signal },
+      );
+      this.log(`发出到期提醒：to=${owner}，剩余=${formatRemaining(remaining)}，长度=${text.length}`);
+      this.store.markReminderSent(record.updated_at);
+      await this.flushStore();
+    } catch (error) {
+      if (this.stopController.signal.aborted) return;
+      if (error instanceof IlinkApiError) {
+        await this.handleFatal(
+          new Error(`发送到期提醒被拒绝：${errorMessage(error)}；请打开 /wechat 按 L 重新登录`),
+        );
+        return;
+      }
+      this.log(`发送到期提醒失败：to=${owner}，${errorMessage(error)}`);
+    } finally {
+      this.reminderBusy = false;
     }
   }
 
@@ -372,6 +437,25 @@ export class WechatChannel {
           } else if (message.fromUserId !== this.config.owner_user_id) {
             this.log(`忽略非 Owner 的 Inbound：from=${message.fromUserId}`);
             ledger.complete(item, { remember: false });
+            continue;
+          }
+          if (store.reminder?.awaiting_refresh) {
+            store.recordContextToken(message.fromUserId, message.contextToken, item.receivedAt);
+            store.clearReminder();
+            this.log(`收到刷新会话的回复：from=${message.fromUserId}，已消费且不转发 Pi`);
+            try {
+              await this.outbound(item, REFRESH_CONFIRM_TEXT);
+            } catch (error) {
+              if (error instanceof IlinkApiError) {
+                await this.handleFatal(
+                  new Error(`发送续期确认被拒绝：${errorMessage(error)}；请打开 /wechat 按 L 重新登录`),
+                );
+                return;
+              }
+              this.log(`发送续期确认失败：to=${message.fromUserId}，${errorMessage(error)}`);
+            }
+            ledger.complete(item);
+            await this.flushStore();
             continue;
           }
           store.recordContextToken(message.fromUserId, message.contextToken, item.receivedAt);
