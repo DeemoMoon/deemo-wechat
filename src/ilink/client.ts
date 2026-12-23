@@ -80,10 +80,10 @@ function normalizeBase(baseUrl: string): string {
 
 function checkBusinessError(body: any, label: string): void {
   if (typeof body?.ret === 'number' && body.ret !== 0) {
-    throw new IlinkApiError(`${label}：ret ${body.ret}`, { ret: body.ret });
+    throw new IlinkApiError(`${label}: ret ${body.ret}`, { ret: body.ret });
   }
   if (typeof body?.errcode === 'number' && body.errcode !== 0) {
-    throw new IlinkApiError(`${label}：errcode ${body.errcode}`, { errcode: body.errcode });
+    throw new IlinkApiError(`${label}: errcode ${body.errcode}`, { errcode: body.errcode });
   }
 }
 
@@ -107,9 +107,9 @@ async function requestJson<T>(url: string, options: RequestOptions, label: strin
   if (!res.ok) {
     await res.arrayBuffer().catch(() => {});
     if (res.status === 401 || res.status === 403) {
-      throw new IlinkApiError(`${label}：HTTP ${res.status}`, { status: res.status });
+      throw new IlinkApiError(`${label}: HTTP ${res.status}`, { status: res.status });
     }
-    throw new Error(`${label}：HTTP ${res.status}`);
+    throw new Error(`${label}: HTTP ${res.status}`);
   }
   const body = (await res.json()) as T;
   checkBusinessError(body, label);
@@ -120,9 +120,9 @@ export async function fetchLoginQr(baseUrl: string, signal?: AbortSignal): Promi
   const body = await requestJson<{ qrcode?: string; qrcode_img_content?: string }>(
     `${normalizeBase(baseUrl)}/ilink/bot/get_bot_qrcode?bot_type=3`,
     { method: 'POST', body: { local_token_list: [] }, signal },
-    '获取登录二维码失败',
+    'Failed to get login QR code',
   );
-  if (!body.qrcode) throw new Error('获取登录二维码失败：响应缺少 qrcode');
+  if (!body.qrcode) throw new Error('Failed to get login QR code: missing qrcode');
   return { qrcode: body.qrcode, qrcodeImgContent: body.qrcode_img_content ?? body.qrcode };
 }
 
@@ -130,7 +130,7 @@ export async function pollLoginStatus(baseUrl: string, qrcode: string, signal?: 
   const body = await requestJson<{ status?: string; bot_token?: string; baseurl?: string }>(
     `${normalizeBase(baseUrl)}/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qrcode)}`,
     { method: 'GET', signal, timeoutMs: 20_000 },
-    '轮询扫码状态失败',
+    'Failed to poll login status',
   );
   const raw = body.status ?? 'waiting';
   const status: LoginState = raw === 'waiting' || raw === 'confirmed' || raw === 'expired' ? raw : 'unknown';
@@ -182,7 +182,7 @@ export async function getUpdates(
       signal,
       timeoutMs: LONG_POLL_TIMEOUT_MS,
     },
-    '接收消息失败',
+    'Failed to receive messages',
   );
   return {
     msgs: (body.msgs ?? []).map(toInbound),
@@ -215,7 +215,7 @@ export async function sendMessage(
         base_info: baseInfo(),
       },
     },
-    '发送消息失败',
+    'Failed to send message',
   );
 }
 
@@ -238,7 +238,7 @@ export async function sendTyping(
         base_info: baseInfo(),
       },
     },
-    '发送输入状态失败',
+    'Failed to send typing status',
   );
 }
 
@@ -260,7 +260,7 @@ export async function getConfig(
         base_info: baseInfo(),
       },
     },
-    '获取配置失败',
+    'Failed to get config',
   );
   return { typingTicket: body.typing_ticket };
 }

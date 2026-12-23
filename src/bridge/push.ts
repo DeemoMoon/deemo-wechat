@@ -15,9 +15,9 @@ export class PushError extends Error {
 
 export function pushErrorCode(error: unknown): string {
   if (error instanceof PushError) {
-    if (error.message.includes('过期')) return 'TOKEN_EXPIRED';
-    if (error.message.includes('尚未登录')) return 'NO_CREDENTIALS';
-    if (error.message.includes('未连接')) return 'NOT_CONNECTED';
+    if (error.message.includes('过期') || /expired/i.test(error.message)) return 'TOKEN_EXPIRED';
+    if (error.message.includes('尚未登录') || /not logged in/i.test(error.message)) return 'NO_CREDENTIALS';
+    if (error.message.includes('未连接') || /not connected/i.test(error.message)) return 'NOT_CONNECTED';
     if (error.message.includes('Context Token') || error.message.includes('Owner')) return 'NO_OWNER';
   }
   return 'SEND_FAILED';
@@ -61,14 +61,14 @@ export function resolveOwnerContextToken(
   const tokens = state.context_tokens ?? {};
   const ownerUserId = configuredOwnerUserId?.trim() || latestContextTokenOwner(tokens);
   if (!ownerUserId) {
-    throw new PushError('没有可用的 Context Token：请先通过微信给 Bot 发送一条消息');
+    throw new PushError('No Context Token available: send a message to the Bot on WeChat first');
   }
   const record = tokens[ownerUserId];
   if (!record?.context_token) {
-    throw new PushError(`Owner ${ownerUserId} 没有可用的 Context Token：请先通过微信给 Bot 发送一条消息`);
+    throw new PushError(`Owner ${ownerUserId} has no Context Token: send a message to the Bot on WeChat first`);
   }
   if (isContextTokenExpired(record.updated_at, nowMs)) {
-    throw new PushError('Context Token 已过期（超过 24 小时窗口）：请先通过微信给 Bot 发送一条消息');
+    throw new PushError('Context Token expired (older than 24 hours): send a message to the Bot on WeChat first');
   }
   return {
     ownerUserId,
@@ -97,10 +97,10 @@ export interface PushResult {
 export async function pushText(options: PushOptions): Promise<PushResult> {
   const credentials = options.credentials ?? loadCredentials(options.stateDir);
   if (!credentials) {
-    throw new PushError('尚未登录：请打开 /wechat 面板按 L 扫码登录');
+    throw new PushError('Not logged in: open /wechat and press L to scan the login QR code');
   }
   if (options.text.length === 0) {
-    throw new PushError('Push 文本不能为空');
+    throw new PushError('Push text cannot be empty');
   }
   const config = options.config ?? loadConfig(options.stateDir);
   const state = options.state ?? loadState(options.stateDir);

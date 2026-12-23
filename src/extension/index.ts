@@ -6,10 +6,11 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@e
 import { PushError, pushText } from '../bridge/push.ts';
 import { createWechatSendTool } from '../bridge/push-tool.ts';
 import { login } from '../ilink/login.ts';
-import { createFileLogger, type FileLogger } from '../log.ts';
+import { createFileLogger, logFileForStateDir, type FileLogger } from '../log.ts';
 import { removePrivateJson } from '../state/private-json.ts';
 import { loadState } from '../state/state-store.ts';
-import { defaultStateDir, loadCredentials } from '../state/token-store.ts';
+import { cleanupLegacyState, resolveStateDir } from '../state/state-dir.ts';
+import { loadCredentials } from '../state/token-store.ts';
 import { errorMessage } from '../util.ts';
 import { WechatChannel, type ChannelStatus } from './channel.ts';
 import { PANEL_WIDTH, WechatPanel, type PanelPhase, type WechatPanelActions, type WechatPanelState } from './panel.ts';
@@ -42,10 +43,16 @@ function assistantText(message: { role?: string; content?: unknown }): string | 
 }
 
 export default function wechatIlinkExtension(pi: ExtensionAPI) {
-  const stateDir = defaultStateDir();
+  let stateDir = resolveStateDir();
   let fileLog: FileLogger | undefined;
   const log = (message: string) => {
-    fileLog ??= createFileLogger(process.env.WECHAT_ILINK_LOG_FILE ?? join(stateDir, 'wechat-ilink.log'));
+    const logFile = logFileForStateDir(stateDir);
+    if (fileLog && fileLog.path !== logFile) {
+      const previous = fileLog;
+      fileLog = undefined;
+      void previous.flush().catch((error) => console.error(`[wechat-ilink] 刷新日志失败：${errorMessage(error)}`));
+    }
+    fileLog ??= createFileLogger(logFile);
     fileLog(message);
   };
 
@@ -552,12 +559,12 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     },
   });
 
-  pi.registerTool(createWechatSendTool({ stateDir, log }));
+  pi.registerTool(createWechatSendTool({ stateDir: () => stateDir, log }));
 
   pi.registerTool({
     name: 'list_sessions',
     label: 'List Sessions',
-    description: '列出可切换的 Pi 会话（id、名称、工作目录）；用于查看历史会话并挑选要切换的目标。',
+    description: 'List switchable Pi sessions (id, name, cwd)',
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
       const sessions = await listSessions({ onWarn: log });
@@ -569,11 +576,12 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'create_session',
     label: 'Create Session',
-    description:
-      '新建一个 Pi 会话并安排在本轮结束后切换过去。cwd 为新会话的工作目录（默认当前会话 cwd；须为已存在的目录），name 为可选会话名称。',
+    description: 'Create a Pi session and switch to it after this turn',
     parameters: Type.Object({
-      cwd: Type.Optional(Type.String({ description: '新会话的工作目录（绝对路径或 ~/…），默认当前 cwd' })),
-      name: Type.Optional(Type.String({ description: '可选的会话名称' })),
+      cwd: Type.Optional(
+        Type.String({ description: 'New session working directory (defaults to current cwd; must exist; supports ~/...)' }),
+      ),
+      name: Type.Optional(Type.String({ description: 'Optional session name' })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const shouldPush = activeRunIsChannel || Boolean(channel?.status().active);
@@ -585,7 +593,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
           content: [
             {
               type: 'text',
-              text: `已创建会话 ${sessionLabel(session)}，cwd=${session.cwd}；本轮结束后自动切换过去。`,
+              text: `Created session ${sessionLabel(session)} (cwd=${session.cwd}); switching after this turn.`,
             },
           ],
           details: { sessionId: session.id, path: session.path, cwd: session.cwd },
@@ -593,7 +601,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       } catch (error) {
         const message = errorMessage(error);
         if (shouldPush) await pushSessionOutcome(`创建会话失败：${message}`, 'create');
-        return { content: [{ type: 'text', text: `创建会话失败：${message}` }], details: { error: message }, isError: true };
+        return { content: [{ type: 'text', text: `Create session failed: ${message}` }], details: { error: message }, isError: true };
       }
     },
   });
@@ -601,18 +609,18 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'switch_session',
     label: 'Switch Session',
-    description: '切换到指定的 Pi 会话并安排在本轮结束后执行。参数 session 可为会话 id、id 前缀、会话名称或 .jsonl 路径。',
+    description: 'Switch to a Pi session after this turn',
     parameters: Type.Object({
-      session: Type.String({ description: '会话 id、id 前缀、会话名称或 .jsonl 路径' }),
+      session: Type.String({ description: 'Session id, id prefix, name, or .jsonl path' }),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
       const shouldPush = activeRunIsChannel || Boolean(channel?.status().active);
       const session = await resolveSession(params.session, await listSessions({ limit: 1000, onWarn: log }), log);
       if (!session) {
-        const message = `找不到会话：${params.session}`;
+        const message = `Session not found: ${params.session}`;
         if (shouldPush) await pushSessionOutcome(`切换会话失败：${message}`, 'lookup');
         return {
-          content: [{ type: 'text', text: `${message}。可先调用 list_sessions 查看。` }],
+          content: [{ type: 'text', text: `${message}.` }],
           details: { error: 'not found' },
           isError: true,
         };
@@ -622,7 +630,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
         content: [
           {
             type: 'text',
-            text: `已安排在本轮结束后切换到会话 ${sessionLabel(session)}（cwd=${session.cwd}）。`,
+            text: `Scheduled switch to session ${sessionLabel(session)} (cwd=${session.cwd}) after this turn.`,
           },
         ],
         details: { sessionId: session.id, path: session.path },
@@ -675,6 +683,16 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   });
 
   pi.on('session_start', async (event, ctx) => {
+    const nextStateDir = resolveStateDir(ctx.cwd);
+    if (nextStateDir !== stateDir) {
+      if (channel) await stopChannel();
+      await stopControlServer();
+      stateDir = nextStateDir;
+    }
+    if (!process.env.WECHAT_ILINK_STATE_DIR?.trim()) {
+      const removed = cleanupLegacyState(undefined, log);
+      if (removed.length > 0) log(`已清理旧版状态文件：${removed.join(', ')}`);
+    }
     activeCtx = ctx;
     disposed = false;
     busy = false;

@@ -25,7 +25,9 @@ pi install git:github.com:DeemoMoon/deemo-wechat@release
 - 会话创建/切换完成后若微信通道在线，会由程序直接向微信发送固定反馈（不依赖 LLM）
 - 会话到期前 4 小时（本地 09:00–18:00 内）会发到期提醒；提醒后的第一条回复仅用于续期（程序消费、不转发 Pi），并固定回复「已成功延长会话时间」
 
-状态目录：`~/.pi/agent/wechat-ilink/`（`WECHAT_ILINK_STATE_DIR` 可覆盖）；日志：`~/.pi/agent/wechat-ilink/wechat-ilink.log`（`WECHAT_ILINK_LOG_FILE` 可覆盖）。
+状态目录：默认按当前项目路径分目录 `~/.pi/agent/wechat-ilink/projects/<项目名>-<路径哈希>/`（`WECHAT_ILINK_STATE_DIR` 可覆盖）；每个项目独立保存凭证、状态、锁、控制 socket 和日志 `wechat-ilink.log`（`WECHAT_ILINK_LOG_FILE` 可覆盖）。旧版全局目录下的扁平状态文件不再读取，并会在启动时自动清理；升级后需在项目里重新扫码登录。
+
+`wechat-push` 默认按运行时的当前工作目录确定项目状态目录，请在项目根目录运行（或设置 `WECHAT_ILINK_STATE_DIR`）。
 
 ## 外部程序发送消息
 
@@ -41,5 +43,5 @@ echo "多行文本" | wechat-push --json --stdin
 
 ## 说明
 
-- 同一 Bot 同时只允许一个长轮询者（单实例锁）
+- 同一项目的状态目录使用单实例锁：同一项目里第二个 Pi 进程会提示占用；不同项目目录互不影响
 - Bot 只能回复最近 24 小时内给 Bot 发过消息的 Owner；主动推送同样受 24h Context Token 窗口限制

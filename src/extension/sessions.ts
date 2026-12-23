@@ -130,10 +130,10 @@ export function formatSessionChangePush(reason: SessionChangeReason, label: stri
 }
 
 export function formatSessionList(sessions: SessionInfo[], currentPath?: string): string {
-  if (sessions.length === 0) return '没有可用会话';
+  if (sessions.length === 0) return 'No sessions available';
   return sessions
     .map((session, index) => {
-      const marker = currentPath && resolve(session.path) === resolve(currentPath) ? '（当前）' : '';
+      const marker = currentPath && resolve(session.path) === resolve(currentPath) ? ' (current)' : '';
       const name = session.name ? ` ${session.name}` : '';
       return `${index + 1}. ${session.id.slice(0, 8)}${name} · ${session.cwd}${marker}`;
     })
@@ -170,13 +170,13 @@ export async function createSessionFile(options: {
   sessionDir?: string;
 }): Promise<SessionInfo> {
   const cwd = isAbsolute(options.cwd) ? options.cwd : resolve(options.cwd);
-  if (!existsSync(cwd)) throw new Error(`工作目录不存在或不是目录：${cwd}`);
+  if (!existsSync(cwd)) throw new Error(`Working directory does not exist or is not a directory: ${cwd}`);
   const cwdStat = await stat(cwd);
-  if (!cwdStat.isDirectory()) throw new Error(`工作目录不存在或不是目录：${cwd}`);
+  if (!cwdStat.isDirectory()) throw new Error(`Working directory does not exist or is not a directory: ${cwd}`);
 
   const manager = SessionManager.create(cwd, options.sessionDir ?? process.env.PI_CODING_AGENT_SESSION_DIR);
   const path = manager.newSession();
-  if (!path) throw new Error('无法创建会话文件');
+  if (!path) throw new Error('Could not create session file');
   if (options.name) manager.appendSessionInfo(options.name);
   const header = manager.getHeader();
   const entries = manager.getEntries();
@@ -189,6 +189,6 @@ export async function createSessionFile(options: {
   const s = await stat(path);
   cache.delete(path);
   const info = await scanSession(path, s.mtimeMs, s.size);
-  if (!info) throw new Error('新会话文件无法读取');
+  if (!info) throw new Error('Could not read new session file');
   return info;
 }

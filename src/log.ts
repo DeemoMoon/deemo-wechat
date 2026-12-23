@@ -1,12 +1,16 @@
 import { appendFile, chmod, mkdir, rename, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { defaultStateDir } from './state/token-store.ts';
+import { resolveStateDir } from './state/state-dir.ts';
 
 export const MAX_LOG_BYTES = 1_000_000;
 const FLUSH_DELAY_MS = 50;
 
-export function defaultLogFile(): string {
-  return process.env.WECHAT_ILINK_LOG_FILE ?? join(defaultStateDir(), 'wechat-ilink.log');
+export function logFileForStateDir(stateDir: string): string {
+  return process.env.WECHAT_ILINK_LOG_FILE ?? join(stateDir, 'wechat-ilink.log');
+}
+
+export function defaultLogFile(cwd: string = process.cwd()): string {
+  return logFileForStateDir(resolveStateDir(cwd));
 }
 
 export interface FileLogger {

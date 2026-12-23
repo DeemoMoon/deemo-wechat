@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { MAX_OUTBOUND_CHUNK_CHARS } from '../bridge/chunk.ts';
 import { pushErrorCode, pushText } from '../bridge/push.ts';
-import { createFileLogger, defaultLogFile } from '../log.ts';
-import { defaultStateDir } from '../state/token-store.ts';
+import { createFileLogger, logFileForStateDir } from '../log.ts';
+import { resolveStateDir } from '../state/state-dir.ts';
 
 const API_VERSION = '1';
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -121,7 +121,8 @@ function helpText(): string {
 本地接口返回业务拒绝（400/409）时直接报错，不重复回退。
 
 接口契约：docs/external-api.md（apiVersion ${API_VERSION}）
-环境变量：WECHAT_ILINK_STATE_DIR（状态目录）、WECHAT_ILINK_LOG_FILE（日志文件）
+状态目录：默认按当前项目路径分目录 ~/.pi/agent/wechat-ilink/projects/<项目>-<hash>；
+环境变量：WECHAT_ILINK_STATE_DIR（显式覆盖状态目录）、WECHAT_ILINK_LOG_FILE（日志文件）
 退出码：0 成功；2 参数错误；3 推送校验失败；4 发送失败；1 其他`;
 }
 
@@ -226,7 +227,7 @@ async function readStdin(): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  const stateDir = defaultStateDir();
+  const stateDir = resolveStateDir();
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
     console.log(helpText());
@@ -286,7 +287,7 @@ async function main(): Promise<void> {
       }
     }
 
-    const fileLog = createFileLogger(defaultLogFile());
+    const fileLog = createFileLogger(logFileForStateDir(stateDir));
     const log = (message: string) => {
       output.log(message);
       fileLog(message);
