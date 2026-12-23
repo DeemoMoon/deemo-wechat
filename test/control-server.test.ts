@@ -55,11 +55,12 @@ test('control server sends text over a 0600 Unix socket and validates requests',
 
     const ok = await postSend(socketPath, JSON.stringify({ text: 'hello' }));
     assert.equal(ok.status, 200);
-    assert.deepEqual(ok.body, { ok: true, ownerUserId: 'owner@im.wechat', chunks: 2 });
+    assert.deepEqual(ok.body, { ok: true, apiVersion: '1', ownerUserId: 'owner@im.wechat', chunks: 2 });
     assert.deepEqual(sent, ['hello']);
 
     const expired = await postSend(socketPath, JSON.stringify({ text: 'expired' }));
     assert.equal(expired.status, 409);
+    assert.equal(expired.body.code, 'TOKEN_EXPIRED');
     assert.match(expired.body.error, /过期/);
 
     const badJson = await postSend(socketPath, '{oops');

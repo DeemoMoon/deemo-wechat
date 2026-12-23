@@ -36,5 +36,8 @@
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*",
     "@earendil-works/pi-tui": "*"
+  },
+  "bin": {
+    "wechat-push": "./bin/wechat-push.mjs"
   }
 }

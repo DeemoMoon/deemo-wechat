@@ -13,6 +13,16 @@ export class PushError extends Error {
   }
 }
 
+export function pushErrorCode(error: unknown): string {
+  if (error instanceof PushError) {
+    if (error.message.includes('过期')) return 'TOKEN_EXPIRED';
+    if (error.message.includes('尚未登录')) return 'NO_CREDENTIALS';
+    if (error.message.includes('未连接')) return 'NOT_CONNECTED';
+    if (error.message.includes('Context Token') || error.message.includes('Owner')) return 'NO_OWNER';
+  }
+  return 'SEND_FAILED';
+}
+
 export function isContextTokenExpired(
   updatedAt: string,
   nowMs: number = Date.now(),

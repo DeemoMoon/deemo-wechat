@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { chmod, mkdir, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { PushError } from '../bridge/push.ts';
+import { PushError, pushErrorCode } from '../bridge/push.ts';
 
 export interface ControlServerOptions {
   socketPath: string;
@@ -68,41 +68,42 @@ export async function startControlServer(options: ControlServerOptions): Promise
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://localhost');
       if (req.method !== 'POST' || url.pathname !== '/send') {
-        respond(res, 404, { ok: false, error: '只支持 POST /send' });
+        respond(res, 404, { ok: false, apiVersion: '1', code: 'USAGE', error: '只支持 POST /send' });
         return;
       }
       let raw: string;
       try {
         raw = await readBody(req, maxBodyBytes);
       } catch (error) {
-        respond(res, 413, { ok: false, error: error instanceof Error ? error.message : String(error) });
+        respond(res, 413, { ok: false, apiVersion: '1', code: 'USAGE', error: error instanceof Error ? error.message : String(error) });
         return;
       }
       let payload: unknown;
       try {
         payload = JSON.parse(raw);
       } catch {
-        respond(res, 400, { ok: false, error: '请求体不是合法 JSON' });
+        respond(res, 400, { ok: false, apiVersion: '1', code: 'USAGE', error: '请求体不是合法 JSON' });
         return;
       }
       const text = (payload as { text?: unknown } | null)?.text;
       if (typeof text !== 'string' || text.length === 0) {
-        respond(res, 400, { ok: false, error: '缺少非空字符串字段 text' });
+        respond(res, 400, { ok: false, apiVersion: '1', code: 'USAGE', error: '缺少非空字符串字段 text' });
         return;
       }
       if (text.length > maxTextLength) {
-        respond(res, 400, { ok: false, error: `文本过长（上限 ${maxTextLength} 字符）` });
+        respond(res, 400, { ok: false, apiVersion: '1', code: 'USAGE', error: `文本过长（上限 ${maxTextLength} 字符）` });
         return;
       }
       try {
         const result = await send(text);
         log(`控制接口发送成功：to=${result.ownerUserId}，段数=${result.chunks}`);
-        respond(res, 200, { ok: true, ownerUserId: result.ownerUserId, chunks: result.chunks });
+        respond(res, 200, { ok: true, apiVersion: '1', ownerUserId: result.ownerUserId, chunks: result.chunks });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        const code = error instanceof PushError ? pushErrorCode(error) : 'SEND_FAILED';
         const status = error instanceof PushError ? 409 : 500;
         log(`控制接口发送失败：status=${status}，${message}`);
-        respond(res, status, { ok: false, error: message });
+        respond(res, status, { ok: false, apiVersion: '1', code, error: message });
       }
     })();
   });
