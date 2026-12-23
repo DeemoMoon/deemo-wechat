@@ -1,6 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { readPrivateJson, writePrivateJson } from './private-json.ts';
 
 export interface BotCredentials {
   botToken: string;
@@ -13,15 +13,9 @@ export function defaultStateDir(): string {
 }
 
 export function saveCredentials(dir: string, creds: BotCredentials): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  const file = join(dir, 'token.json');
-  writeFileSync(file, `${JSON.stringify(creds, null, 2)}\n`, { mode: 0o600 });
-  chmodSync(file, 0o600);
+  writePrivateJson(dir, 'token.json', creds);
 }
 
 export function loadCredentials(dir: string): BotCredentials | null {
-  const file = join(dir, 'token.json');
-  if (!existsSync(file)) return null;
-  return JSON.parse(readFileSync(file, 'utf8')) as BotCredentials;
+  return readPrivateJson<BotCredentials>(dir, 'token.json');
 }

@@ -1,5 +1,10 @@
 import { randomInt } from 'node:crypto';
 
+export const MESSAGE_TYPE_USER = 1;
+export const MESSAGE_TYPE_BOT = 2;
+export const MESSAGE_STATE_FINISH = 2;
+export const ITEM_TYPE_TEXT = 1;
+
 export interface LoginQr {
   qrcode: string;
   qrcodeImgContent: string;
@@ -46,10 +51,16 @@ function normalizeBase(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
 }
 
+function checkBusinessError(body: any, label: string): void {
+  if (typeof body?.ret === 'number' && body.ret !== 0) throw new Error(`${label}：ret ${body.ret}`);
+}
+
 async function getJson<T>(url: string, label: string): Promise<T> {
   const res = await fetch(url, { headers: ilinkHeaders() });
   if (!res.ok) throw new Error(`${label}：HTTP ${res.status}`);
-  return (await res.json()) as T;
+  const body = (await res.json()) as T;
+  checkBusinessError(body, label);
+  return body;
 }
 
 async function postJson<T>(url: string, botToken: string, payload: unknown, label: string, signal?: AbortSignal): Promise<T> {
@@ -60,7 +71,9 @@ async function postJson<T>(url: string, botToken: string, payload: unknown, labe
     signal,
   });
   if (!res.ok) throw new Error(`${label}：HTTP ${res.status}`);
-  return (await res.json()) as T;
+  const body = (await res.json()) as T;
+  checkBusinessError(body, label);
+  return body;
 }
 
 export async function fetchLoginQr(baseUrl: string): Promise<LoginQr> {
@@ -128,10 +141,10 @@ export async function sendMessage(
     {
       msg: {
         to_user_id: params.toUserId,
-        message_type: 2,
-        message_state: 2,
+        message_type: MESSAGE_TYPE_BOT,
+        message_state: MESSAGE_STATE_FINISH,
         context_token: params.contextToken,
-        item_list: [{ type: 1, text_item: { text: params.text } }],
+        item_list: [{ type: ITEM_TYPE_TEXT, text_item: { text: params.text } }],
       },
     },
     '发送消息失败',
@@ -153,4 +166,14 @@ export async function sendTyping(
     },
     '发送输入状态失败',
   );
+}
+
+export async function getConfig(baseUrl: string, botToken: string): Promise<{ typingTicket?: string }> {
+  const body = await postJson<{ typing_ticket?: string }>(
+    `${normalizeBase(baseUrl)}/ilink/bot/getconfig`,
+    botToken,
+    { base_info: { channel_version: '1.0.2' } },
+    '获取配置失败',
+  );
+  return { typingTicket: body.typing_ticket };
 }

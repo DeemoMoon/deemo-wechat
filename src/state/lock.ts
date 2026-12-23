@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 function lockFile(dir: string): string {
@@ -14,21 +14,38 @@ function isAlive(pid: number): boolean {
   }
 }
 
+function tryCreate(file: string): boolean {
+  try {
+    writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  }
+}
+
 export function acquireLock(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = lockFile(dir);
-  if (existsSync(file)) {
-    const pid = Number(readFileSync(file, 'utf8').trim());
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (tryCreate(file)) return;
+
+    const raw = existsSync(file) ? readFileSync(file, 'utf8').trim() : '';
+    const pid = Number(raw);
     if (pid === process.pid) throw new Error('另一个实例正在运行（当前进程已持有锁）');
     if (Number.isInteger(pid) && pid > 0 && isAlive(pid)) throw new Error(`另一个实例正在运行（pid ${pid}）`);
-    rmSync(file, { force: true });
+
+    // Stale lock: rename it out of the way atomically, then retry the exclusive create.
+    const stale = `${file}.stale.${process.pid}.${Date.now()}`;
+    try {
+      renameSync(file, stale);
+      rmSync(stale, { force: true });
+    } catch {
+      // Another process reclaimed or created the lock first; the next try decides.
+    }
   }
-  try {
-    writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('另一个实例正在运行');
-    throw error;
-  }
+  throw new Error('另一个实例正在运行');
 }
 
 export function releaseLock(dir: string): void {

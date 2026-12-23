@@ -1,12 +1,16 @@
 import { homedir } from 'node:os';
-import { getUpdates, sendMessage, sendTyping, type InboundMessage } from '../ilink/client.ts';
+import {
+  ITEM_TYPE_TEXT,
+  MESSAGE_TYPE_USER,
+  getConfig,
+  getUpdates,
+  sendMessage,
+  sendTyping,
+  type InboundMessage,
+} from '../ilink/client.ts';
+import type { AgentHandle } from './agent.ts';
 import { loadConfig, saveConfig, type BotConfig } from '../state/config-store.ts';
 import { acquireLock, releaseLock } from '../state/lock.ts';
-
-export interface AgentHandle {
-  prompt(text: string): Promise<string | undefined>;
-  dispose(): void | Promise<void>;
-}
 
 export interface DaemonOptions {
   baseUrl: string;
@@ -48,28 +52,29 @@ interface MessageContext {
   stateDir: string;
   config: BotConfig;
   agent: AgentHandle;
+  typingTicket?: string;
   log: (message: string) => void;
 }
 
 async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<void> {
-  if (msg.messageType !== 1) {
-    ctx.log(`忽略非用户消息（type=${msg.messageType}）`);
-    return;
-  }
-  if (!ctx.config.ownerUserId) {
-    ctx.config.ownerUserId = msg.fromUserId;
-    saveConfig(ctx.stateDir, ctx.config);
-    ctx.log(`认领 Owner：${msg.fromUserId}`);
-  } else if (msg.fromUserId !== ctx.config.ownerUserId) {
-    ctx.log(`忽略非 Owner 消息：${msg.fromUserId}`);
+  if (msg.messageType !== MESSAGE_TYPE_USER) {
+    ctx.log(`忽略非 Inbound 消息（type=${msg.messageType}）`);
     return;
   }
   if (!msg.contextToken) {
-    ctx.log('忽略缺少 context_token 的消息');
+    ctx.log('忽略缺少 Context Token 的 Inbound');
+    return;
+  }
+  if (!ctx.config.owner_user_id) {
+    ctx.config.owner_user_id = msg.fromUserId;
+    saveConfig(ctx.stateDir, ctx.config);
+    ctx.log(`认领 Owner：${msg.fromUserId}`);
+  } else if (msg.fromUserId !== ctx.config.owner_user_id) {
+    ctx.log(`忽略非 Owner 的 Inbound：${msg.fromUserId}`);
     return;
   }
   const contextToken = msg.contextToken;
-  const textItem = msg.items.find((item) => item.type === 1 && typeof item.text === 'string');
+  const textItem = msg.items.find((item) => item.type === ITEM_TYPE_TEXT && typeof item.text === 'string');
   if (!textItem) {
     await sendMessage(ctx.baseUrl, ctx.botToken, {
       toUserId: msg.fromUserId,
@@ -80,15 +85,23 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
   }
 
   try {
-    await sendTyping(ctx.baseUrl, ctx.botToken, { toUserId: msg.fromUserId, contextToken });
+    await sendTyping(ctx.baseUrl, ctx.botToken, {
+      toUserId: msg.fromUserId,
+      contextToken,
+      typingTicket: ctx.typingTicket,
+    });
   } catch (error) {
     ctx.log(`发送 typing 失败：${errorMessage(error)}`);
   }
-  await sendMessage(ctx.baseUrl, ctx.botToken, { toUserId: msg.fromUserId, text: ACK_TEXT, contextToken });
+  try {
+    await sendMessage(ctx.baseUrl, ctx.botToken, { toUserId: msg.fromUserId, text: ACK_TEXT, contextToken });
+  } catch (error) {
+    ctx.log(`发送 Ack 失败：${errorMessage(error)}`);
+  }
 
   let reply: string | undefined;
   try {
-    reply = (await ctx.agent.prompt(textItem.text ?? ''))?.trim();
+    reply = await ctx.agent.prompt(textItem.text ?? '');
   } catch (error) {
     await sendMessage(ctx.baseUrl, ctx.botToken, {
       toUserId: msg.fromUserId,
@@ -97,7 +110,7 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
     });
     return;
   }
-  if (!reply) {
+  if (!reply?.trim()) {
     await sendMessage(ctx.baseUrl, ctx.botToken, {
       toUserId: msg.fromUserId,
       text: '处理失败：没有生成文本回复',
@@ -116,7 +129,13 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     const config = loadConfig(stateDir);
     const cwd = config.cwd ?? homedir();
     agent = await createAgent(cwd);
-    const context: MessageContext = { baseUrl, botToken, stateDir, config, agent, log };
+    let typingTicket: string | undefined;
+    try {
+      typingTicket = (await getConfig(baseUrl, botToken)).typingTicket;
+    } catch (error) {
+      log(`获取 typing ticket 失败：${errorMessage(error)}`);
+    }
+    const context: MessageContext = { baseUrl, botToken, stateDir, config, agent, typingTicket, log };
     let cursor = '';
 
     while (!signal?.aborted) {
@@ -135,7 +154,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
         try {
           await handleMessage(msg, context);
         } catch (error) {
-          log(`处理消息失败：${errorMessage(error)}`);
+          log(`处理 Inbound 失败：${errorMessage(error)}`);
         }
       }
       if (updates.msgs.length === 0) await sleep(20, signal);

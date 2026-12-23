@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFakeIlink, type FakeIlink } from './fake-ilink.ts';
 import { startFakeModel, type FakeModel } from './fake-model.ts';
-import { runDaemon } from '../src/bridge/daemon.ts';
+import { runDaemon, type DaemonOptions } from '../src/bridge/daemon.ts';
 import { createPiAgent } from '../src/bridge/pi-agent.ts';
 import { loadConfig } from '../src/state/config-store.ts';
 
@@ -70,7 +70,7 @@ async function startDaemonForTest(
   fakeIlink: FakeIlink,
   fakeModel: FakeModel,
   stateDir: string,
-  extra: Partial<Parameters<typeof runDaemon>[0]> = {},
+  extra: Partial<DaemonOptions> = {},
 ) {
   const modelsPath = writeModels(stateDir, fakeModel.baseUrl);
   const controller = new AbortController();
@@ -109,9 +109,13 @@ test('daemon replies to an Owner text message through Pi with typing and ack', a
     assert.equal(sent[0].item_list[0].text_item?.text, '收到，处理中…');
     assert.equal(sent[1].item_list[0].text_item?.text, 'Pi 回复：你好');
     assert.ok(sent.every((m) => m.context_token === 'ctx-1' && m.to_user_id === 'owner@im.wechat'));
-    assert.ok(fakeIlink.requests.some((r) => r.path === '/ilink/bot/sendtyping'));
-    assert.ok(fakeIlink.requests.every((r) => r.headers.authorization === 'Bearer tok-test'));
-    assert.deepEqual(loadConfig(stateDir), { ownerUserId: 'owner@im.wechat' });
+    const typing = fakeIlink.requests.find((r) => r.path === '/ilink/bot/sendtyping');
+    assert.ok(typing);
+    assert.equal(typing.body.typing_ticket, 'ticket-1');
+    const authed = fakeIlink.requests.filter((r) => r.path !== '/ilink/bot/get_bot_qrcode' && r.path !== '/ilink/bot/get_qrcode_status');
+    assert.ok(authed.every((r) => r.headers.authorization === 'Bearer tok-test'));
+    assert.ok(authed.every((r) => r.headers.authorizationtype === 'ilink_bot_token' && r.headers['x-wechat-uin']));
+    assert.deepEqual(loadConfig(stateDir), { owner_user_id: 'owner@im.wechat' });
   } finally {
     controller.abort();
     await daemon.catch(() => {});
@@ -129,12 +133,15 @@ test('daemon ignores messages from users other than the Owner', async () => {
   });
   const fakeModel = await startFakeModel('ok');
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
-  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+  const logs: string[] = [];
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir, {
+    log: (message) => logs.push(message),
+  });
 
   try {
     await waitFor(() => sentMessages(fakeIlink).length >= 2);
     await waitFor(() => fakeIlink.requests.filter((r) => r.path === '/ilink/bot/getupdates').length >= 2);
-    await new Promise((r) => setTimeout(r, 50));
+    await waitFor(() => logs.some((m) => m.includes('忽略非 Owner 的 Inbound：intruder@im.wechat')));
     controller.abort();
     await daemon;
 
@@ -197,6 +204,30 @@ test('daemon sends a short failure notice when Pi fails', async () => {
     const failure = sentMessages(fakeIlink).find((m) => m.item_list[0].text_item?.text?.startsWith('处理失败：'));
     assert.ok(failure);
     assert.equal(failure.context_token, 'ctx-fail');
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon sends a short failure notice when Pi returns empty text', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [{ msgs: [textMessage('owner@im.wechat', '你好', 'ctx-empty')], cursor: 'cur-1' }],
+  });
+  const fakeModel = await startFakeModel('   ');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+
+  try {
+    await waitFor(() => sentMessages(fakeIlink).some((m) => m.item_list[0].text_item?.text === '处理失败：没有生成文本回复'));
+    controller.abort();
+    await daemon;
+
+    const failure = sentMessages(fakeIlink).find((m) => m.item_list[0].text_item?.text === '处理失败：没有生成文本回复');
+    assert.ok(failure);
+    assert.equal(failure.context_token, 'ctx-empty');
   } finally {
     controller.abort();
     await daemon.catch(() => {});
