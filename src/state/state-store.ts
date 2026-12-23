@@ -1,3 +1,4 @@
+import { rememberFingerprint } from '../bridge/dedup.ts';
 import { readPrivateJson, writePrivateJson, writePrivateJsonAsync } from './private-json.ts';
 
 export interface ContextTokenRecord {
@@ -48,21 +49,6 @@ export function saveState(dir: string, state: BotState): void {
   });
 }
 
-export function withContextToken(
-  state: BotState,
-  ownerUserId: string,
-  contextToken: string,
-  at: Date = new Date(),
-): BotState {
-  return {
-    ...state,
-    context_tokens: {
-      ...(state.context_tokens ?? {}),
-      [ownerUserId]: { context_token: contextToken, updated_at: at.toISOString() },
-    },
-  };
-}
-
 export interface BotStateStoreOptions {
   flushDelayMs?: number;
   maxFingerprints?: number;
@@ -86,6 +72,11 @@ export class BotStateStore {
     this.state = loadState(dir);
     this.flushDelayMs = options.flushDelayMs ?? 25;
     this.maxFingerprints = options.maxFingerprints ?? MAX_PROCESSED_FINGERPRINTS;
+    this.state.processed_fingerprints = this.state.processed_fingerprints.slice(-this.maxFingerprints);
+    if (this.state.context_tokens) {
+      const latest = Object.entries(this.state.context_tokens).sort((a, b) => b[1].updated_at.localeCompare(a[1].updated_at))[0];
+      this.state.context_tokens = latest ? { [latest[0]]: latest[1] } : undefined;
+    }
   }
 
   get cursor(): string {
@@ -96,20 +87,12 @@ export class BotStateStore {
     return this.state.processed_fingerprints;
   }
 
-  get contextTokens(): Readonly<Record<string, ContextTokenRecord> | undefined> {
-    return this.state.context_tokens;
-  }
-
   isProcessed(fingerprint: string): boolean {
     return this.state.processed_fingerprints.includes(fingerprint);
   }
 
   rememberProcessed(fingerprint: string): void {
-    if (this.state.processed_fingerprints.includes(fingerprint)) return;
-    this.state.processed_fingerprints.push(fingerprint);
-    if (this.state.processed_fingerprints.length > this.maxFingerprints) {
-      this.state.processed_fingerprints = this.state.processed_fingerprints.slice(-this.maxFingerprints);
-    }
+    this.state.processed_fingerprints = rememberFingerprint(this.state.processed_fingerprints, fingerprint, this.maxFingerprints);
     this.touch();
   }
 

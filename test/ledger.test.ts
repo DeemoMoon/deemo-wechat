@@ -24,7 +24,7 @@ function storeFor() {
 }
 
 test('failed Inbound is retried without advancing the committed Cursor past it', async () => {
-  const { store } = storeFor();
+  const { dir, store } = storeFor();
   const ledger = new InboundLedger(store, { retryDelayMs: 5 });
   ledger.accept([msg('first'), msg('second')], 'cur-1');
 
@@ -44,7 +44,7 @@ test('failed Inbound is retried without advancing the committed Cursor past it',
   ledger.complete(second);
   assert.equal(ledger.committedCursor, 'cur-1');
   await store.flush();
-  assert.equal(loadState((store as any).dir).cursor, 'cur-1');
+  assert.equal(loadState(dir).cursor, 'cur-1');
 });
 
 test('identical texts without id or timestamp in different batches do not collide', () => {

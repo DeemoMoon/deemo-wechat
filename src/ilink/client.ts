@@ -51,13 +51,15 @@ export interface UpdatesResult {
 
 export class IlinkApiError extends Error {
   readonly ret?: number;
+  readonly errcode?: number;
   readonly status?: number;
 
-  constructor(message: string, ret?: number, status?: number) {
+  constructor(message: string, options: { ret?: number; errcode?: number; status?: number } = {}) {
     super(message);
     this.name = 'IlinkApiError';
-    this.ret = ret;
-    this.status = status;
+    this.ret = options.ret;
+    this.errcode = options.errcode;
+    this.status = options.status;
   }
 }
 
@@ -78,10 +80,10 @@ function normalizeBase(baseUrl: string): string {
 
 function checkBusinessError(body: any, label: string): void {
   if (typeof body?.ret === 'number' && body.ret !== 0) {
-    throw new IlinkApiError(`${label}：ret ${body.ret}`, body.ret);
+    throw new IlinkApiError(`${label}：ret ${body.ret}`, { ret: body.ret });
   }
   if (typeof body?.errcode === 'number' && body.errcode !== 0) {
-    throw new IlinkApiError(`${label}：errcode ${body.errcode}`, body.errcode);
+    throw new IlinkApiError(`${label}：errcode ${body.errcode}`, { errcode: body.errcode });
   }
 }
 
@@ -105,7 +107,7 @@ async function requestJson<T>(url: string, options: RequestOptions, label: strin
   if (!res.ok) {
     await res.arrayBuffer().catch(() => {});
     if (res.status === 401 || res.status === 403) {
-      throw new IlinkApiError(`${label}：HTTP ${res.status}`, undefined, res.status);
+      throw new IlinkApiError(`${label}：HTTP ${res.status}`, { status: res.status });
     }
     throw new Error(`${label}：HTTP ${res.status}`);
   }

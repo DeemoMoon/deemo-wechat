@@ -7,7 +7,8 @@ import { startFakeIlink, type FakeIlink } from './fake-ilink.ts';
 import { WechatChannel } from '../src/extension/channel.ts';
 import { loadConfig } from '../src/state/config-store.ts';
 import { acquireLock, releaseLock } from '../src/state/lock.ts';
-import { loadState } from '../src/state/state-store.ts';
+import { saveCredentials } from '../src/state/token-store.ts';
+import { pushText } from '../src/bridge/push.ts';
 
 function textMessage(from: string, text: string, contextToken: string, extra: Record<string, unknown> = {}) {
   return {
@@ -54,19 +55,21 @@ function fakeHost() {
   return host;
 }
 
-async function startChannelForTest(fake: FakeIlink, stateDir: string, host = fakeHost()) {
+async function startChannelForTest(fake: FakeIlink, stateDir: string, host = fakeHost(), extra: Record<string, unknown> = {}) {
+  saveCredentials(stateDir, { botToken: 'tok-test', baseUrl: fake.baseUrl, savedAt: new Date().toISOString() });
   const channel = new WechatChannel({
     baseUrl: fake.baseUrl,
     botToken: 'tok-test',
     stateDir,
     host,
     pollIntervalMs: 5,
+    ...extra,
   });
   await channel.start();
   return { channel, host };
 }
 
-test('channel injects Inbound text into the host session and sends the settled reply back with typing', async () => {
+test('channel injects Inbound text into the host session and sends the settled Outbound back with typing', async () => {
   const fake = await startFakeIlink({ updates: [{ msgs: [textMessage('owner@im.wechat', '你好', 'ctx-1')], cursor: 'cur-1' }] });
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
   const { channel, host } = await startChannelForTest(fake, stateDir);
@@ -85,11 +88,9 @@ test('channel injects Inbound text into the host session and sends the settled r
     assert.equal(sent[1].item_list[0].text_item?.text, 'Pi 回复：你好');
     assert.ok(sent.every((m) => m.context_token === 'ctx-1' && m.to_user_id === 'owner@im.wechat'));
     assert.equal(loadConfig(stateDir).owner_user_id, 'owner@im.wechat');
-    assert.equal(loadState(stateDir).context_tokens?.['owner@im.wechat']?.context_token, 'ctx-1');
     const typing = fake.requests.filter((r) => r.path === '/ilink/bot/sendtyping');
     assert.ok(typing.some((r) => r.body.status === 1 && r.body.ilink_user_id === 'owner@im.wechat'));
     assert.ok(typing.some((r) => r.body.status === 2));
-    assert.equal(loadState(stateDir).cursor, 'cur-1');
   } finally {
     await channel.stop();
     await fake.close();
@@ -225,6 +226,44 @@ test('fatal iLink rejection marks the channel inactive, reports error, and relea
     assert.equal(channel.status().active, false);
     acquireLock(stateDir);
     releaseLock(stateDir);
+  } finally {
+    await channel.stop().catch(() => {});
+    await fake.close();
+  }
+});
+
+test('failed final Outbound retries only the failed send without re-injecting the Inbound', async () => {
+  const fake = await startFakeIlink({
+    updates: [{ msgs: [textMessage('owner@im.wechat', '你好', 'ctx-1')], cursor: 'cur-1' }],
+    failSendMessageAt: [2],
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const fastHost = fakeHost();
+  const { channel: fast } = await startChannelForTest(fake, stateDir, fastHost, { retryDelayMs: 5 });
+  try {
+    await waitFor(() => fastHost.injected.length === 1);
+    fastHost.busy = false;
+    await fast.onAgentSettled('最终回复');
+    await waitFor(() => sentMessages(fake).filter((m) => m.item_list[0].text_item?.text === '最终回复').length >= 1);
+    assert.equal(fastHost.injected.length, 1);
+    assert.equal(sentMessages(fake).filter((m) => m.item_list[0].text_item?.text === '最终回复').length, 1);
+  } finally {
+    await fast.stop().catch(() => {});
+    await fake.close();
+  }
+});
+
+test('Push immediately after an Inbound sees the fresh Context Token', async () => {
+  const fake = await startFakeIlink({
+    updates: [{ msgs: [textMessage('owner@im.wechat', '你好', 'ctx-push')], cursor: 'cur-1' }],
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { channel, host } = await startChannelForTest(fake, stateDir, fakeHost());
+  try {
+    await waitFor(() => host.injected.length === 1);
+    const result = await pushText({ stateDir, text: 'push now' });
+    assert.equal(result.ownerUserId, 'owner@im.wechat');
+    assert.ok(sentMessages(fake).some((m) => m.item_list[0].text_item?.text === 'push now'));
   } finally {
     await channel.stop().catch(() => {});
     await fake.close();

@@ -53,7 +53,8 @@ export class InboundLedger {
     return head.retryAt - now;
   }
 
-  accept(msgs: InboundMessage[], newCursor: string, receivedAt: Date = new Date()): void {
+  accept(msgs: InboundMessage[], newCursor: string, receivedAt: Date = new Date()): boolean {
+    if (this.queue.length > 0 && this.queue.length + msgs.length > this.maxQueue) return false;
     this.polledCursor = newCursor;
     const lastIndex = msgs.length - 1;
     msgs.forEach((message, index) => {
@@ -66,6 +67,7 @@ export class InboundLedger {
         retryAt: 0,
       });
     });
+    return true;
   }
 
   isDuplicate(item: LedgerItem): boolean {

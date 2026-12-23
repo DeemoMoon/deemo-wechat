@@ -1,5 +1,6 @@
 import { Type } from 'typebox';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { errorMessage } from '../util.ts';
 import { pushText } from './push.ts';
 
 const parameters = Type.Object({
@@ -35,7 +36,7 @@ export function createWechatSendTool(
           details: { ownerUserId: result.ownerUserId, chunks: result.chunks },
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = errorMessage(error);
         options.log?.(`发出 Push 失败：${message}`);
         return {
           content: [{ type: 'text', text: `微信发送失败：${message}` }],

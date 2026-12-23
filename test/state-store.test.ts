@@ -39,7 +39,7 @@ test('a corrupt state file fails with a clear message', () => {
   assert.throws(() => loadState(dir), /状态文件损坏/);
 });
 
-test('BotStateStore prunes other owners and coalesces persistence on flush', async () => {
+test('BotStateStore prunes other Owners and coalesces persistence on flush', async () => {
   const { BotStateStore, loadState } = await import('../src/state/state-store.ts');
   const dir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
   const store = new BotStateStore(dir, { flushDelayMs: 1 });

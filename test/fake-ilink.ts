@@ -17,6 +17,7 @@ export interface FakeIlinkOptions {
   updates?: FakeIlinkUpdate[];
   failures?: Record<string, FakeIlinkFailure | FakeIlinkFailure[]>;
   longPollDelayMs?: number;
+  failSendMessageAt?: number[];
 }
 
 export interface FakeIlinkRequest {
@@ -36,6 +37,7 @@ export interface FakeIlink {
 export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIlink> {
   const requests: FakeIlinkRequest[] = [];
   let statusIndex = 0;
+  let sendMessageCount = 0;
   const qrcode = options.qrcode ?? 'qr-1';
   const batches: Array<{ msgs: unknown[]; cursor: string }> = [];
   const pendingTimers = new Set<NodeJS.Timeout>();
@@ -114,7 +116,17 @@ export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIli
         }
         return;
       }
-      if (url.pathname === '/ilink/bot/sendmessage' || url.pathname === '/ilink/bot/sendtyping') {
+      if (url.pathname === '/ilink/bot/sendmessage') {
+        sendMessageCount += 1;
+        if (options.failSendMessageAt?.includes(sendMessageCount)) {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ error: 'send failed' }));
+          return;
+        }
+        res.end(JSON.stringify({ ret: 0 }));
+        return;
+      }
+      if (url.pathname === '/ilink/bot/sendtyping') {
         res.end(JSON.stringify({ ret: 0 }));
         return;
       }

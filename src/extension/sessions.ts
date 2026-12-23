@@ -1,5 +1,6 @@
 import { createReadStream, existsSync } from 'node:fs';
-import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -20,7 +21,7 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>();
-const MAX_SCAN = 200;
+const MAX_SCAN = 1000;
 
 function defaultRoots(): string[] {
   if (process.env.PI_CODING_AGENT_SESSION_DIR) return [process.env.PI_CODING_AGENT_SESSION_DIR];
@@ -28,22 +29,28 @@ function defaultRoots(): string[] {
   return [join(agentDir, 'sessions')];
 }
 
-async function collectJsonl(dir: string, out: string[] = []): Promise<string[]> {
+async function collectJsonl(dir: string, out: string[] = [], onWarn?: (m: string) => void): Promise<string[]> {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
-  } catch {
+  } catch (error: any) {
+    if (error?.code !== 'ENOENT') onWarn?.(`读取会话目录失败：${dir}，${error?.message ?? error}`);
     return out;
   }
   for (const entry of entries) {
     const full = join(dir, entry.name);
-    if (entry.isDirectory()) await collectJsonl(full, out);
+    if (entry.isDirectory()) await collectJsonl(full, out, onWarn);
     else if (entry.name.endsWith('.jsonl')) out.push(full);
   }
   return out;
 }
 
-async function scanSession(path: string, mtimeMs: number, size: number): Promise<SessionInfo | undefined> {
+async function scanSession(
+  path: string,
+  mtimeMs: number,
+  size: number,
+  onWarn?: (m: string) => void,
+): Promise<SessionInfo | undefined> {
   const cached = cache.get(path);
   if (cached && cached.mtimeMs === mtimeMs && cached.size === size) return cached.info;
 
@@ -75,7 +82,8 @@ async function scanSession(path: string, mtimeMs: number, size: number): Promise
         // ignore malformed lines
       }
     }
-  } catch {
+  } catch (error) {
+    onWarn?.(`读取会话失败：${path}，${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
   const info: SessionInfo = {
@@ -89,23 +97,25 @@ async function scanSession(path: string, mtimeMs: number, size: number): Promise
   return info;
 }
 
-export async function listSessions(options: { roots?: string[]; limit?: number } = {}): Promise<SessionInfo[]> {
+export async function listSessions(
+  options: { roots?: string[]; limit?: number; onWarn?: (m: string) => void } = {},
+): Promise<SessionInfo[]> {
   const roots = options.roots ?? defaultRoots();
   const paths: string[] = [];
-  for (const root of roots) await collectJsonl(root, paths);
+  for (const root of roots) await collectJsonl(root, paths, options.onWarn);
   const stats: Array<{ path: string; mtimeMs: number; size: number }> = [];
   for (const path of paths) {
     try {
       const s = await stat(path);
       stats.push({ path, mtimeMs: s.mtimeMs, size: s.size });
-    } catch {
-      // file vanished
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT') options.onWarn?.(`stat 会话失败：${path}，${error?.message ?? error}`);
     }
   }
   stats.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const sessions: SessionInfo[] = [];
   for (const { path, mtimeMs, size } of stats.slice(0, MAX_SCAN)) {
-    const info = await scanSession(path, mtimeMs, size);
+    const info = await scanSession(path, mtimeMs, size, options.onWarn);
     if (info) sessions.push(info);
     if (sessions.length >= (options.limit ?? 20)) break;
   }
@@ -123,13 +133,17 @@ export function formatSessionList(sessions: SessionInfo[], currentPath?: string)
     .join('\n');
 }
 
-export async function resolveSession(query: string, sessions: SessionInfo[]): Promise<SessionInfo | undefined> {
+export async function resolveSession(
+  query: string,
+  sessions: SessionInfo[],
+  onWarn?: (m: string) => void,
+): Promise<SessionInfo | undefined> {
   const trimmed = query.trim();
   if (!trimmed) return undefined;
   if (existsSync(trimmed)) {
     try {
       const s = await stat(trimmed);
-      if (s.isFile()) return await scanSession(trimmed, s.mtimeMs, s.size);
+      if (s.isFile()) return await scanSession(trimmed, s.mtimeMs, s.size, onWarn);
     } catch {
       // fall through
     }
@@ -159,9 +173,12 @@ export async function createSessionFile(options: {
   if (options.name) manager.appendSessionInfo(options.name);
   const header = manager.getHeader();
   const entries = manager.getEntries();
-  await mkdir(dirname(path), { recursive: true });
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const lines = [header, ...entries].filter(Boolean).map((entry) => JSON.stringify(entry));
-  await writeFile(path, `${lines.join('\n')}\n`);
+  const temp = `${path}.tmp.${randomUUID()}`;
+  await writeFile(temp, `${lines.join('\n')}\n`, { mode: 0o600 });
+  await chmod(temp, 0o600);
+  await rename(temp, path);
   const s = await stat(path);
   cache.delete(path);
   const info = await scanSession(path, s.mtimeMs, s.size);

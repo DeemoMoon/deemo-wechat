@@ -1,5 +1,6 @@
 import { fetchLoginQr, pollLoginStatus, type LoginStatus } from './client.ts';
 import { saveCredentials, type BotCredentials } from '../state/token-store.ts';
+import { sleep } from '../util.ts';
 
 export interface LoginOptions {
   baseUrl: string;
@@ -9,24 +10,6 @@ export interface LoginOptions {
   timeoutMs?: number;
   log?: (message: string) => void;
   signal?: AbortSignal;
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error('登录已取消'));
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error('登录已取消'));
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 export async function login(options: LoginOptions): Promise<BotCredentials> {

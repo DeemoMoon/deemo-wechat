@@ -61,7 +61,9 @@ export function createFileLogger(file: string = defaultLogFile(), maxBytes: numb
     if (buffer.length > 0) {
       const lines = buffer;
       buffer = [];
-      chain = chain.then(() => writeBatch(lines));
+      const run = chain.then(() => writeBatch(lines));
+      chain = run.catch(() => {});
+      return run;
     }
     return chain;
   };
