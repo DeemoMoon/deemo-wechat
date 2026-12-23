@@ -6,11 +6,11 @@
 
 **Status:** ready-for-agent
 
-- [ ] 收到 **Inbound** 时持久化对应 **Owner** 的最新 **Context Token** 与时间戳
-- [ ] Pi 在守护进程 **Session** 内可调用 `wechat_send` 发出 **Push**
-- [ ] `pnpm push "文本"` 从终端发出 **Push**，与守护进程共享凭证与 **Context Token**
-- [ ] 窗口内 **Push** 使用最新 **Context Token** 投递到正确会话
-- [ ] 超过 24 小时窗口时 CLI 非零退出、工具返回明确错误，不静默丢弃
-- [ ] 测试用假 iLink 服务覆盖窗口内送达与超窗失败两条路径
+- [x] 收到 **Inbound** 时持久化对应 **Owner** 的最新 **Context Token** 与时间戳
+- [x] Pi 在守护进程 **Session** 内可调用 `wechat_send` 发出 **Push**
+- [x] `pnpm push "文本"` 从终端发出 **Push**，与守护进程共享凭证与 **Context Token**
+- [x] 窗口内 **Push** 使用最新 **Context Token** 投递到正确会话
+- [x] 超过 24 小时窗口时 CLI 非零退出、工具返回明确错误，不静默丢弃
+- [x] 测试用假 iLink 服务覆盖窗口内送达与超窗失败两条路径
 
 ## Comments

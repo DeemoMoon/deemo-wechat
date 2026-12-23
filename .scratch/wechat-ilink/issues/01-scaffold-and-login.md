@@ -6,10 +6,10 @@
 
 **Status:** ready-for-agent
 
-- [ ] `pnpm check` 运行类型检查与测试，pre-commit 同时执行既有文档校验和 `pnpm check`
-- [ ] `pnpm run login` 能从可配置的 base URL 获取二维码并轮询到确认状态
-- [ ] 确认后 Bot 凭证落盘到状态目录，文件权限仅本人可读
-- [ ] 二维码过期/登录失败有清晰终端提示并非零退出
-- [ ] 测试用本地假 iLink 服务覆盖登录成功与失败路径，不访问真实网络
+- [x] `pnpm check` 运行类型检查与测试，pre-commit 同时执行既有文档校验和 `pnpm check`
+- [x] `pnpm run login` 能从可配置的 base URL 获取二维码并轮询到确认状态
+- [x] 确认后 Bot 凭证落盘到状态目录，文件权限仅本人可读
+- [x] 二维码过期/登录失败有清晰终端提示并非零退出
+- [x] 测试用本地假 iLink 服务覆盖登录成功与失败路径，不访问真实网络
 
 ## Comments

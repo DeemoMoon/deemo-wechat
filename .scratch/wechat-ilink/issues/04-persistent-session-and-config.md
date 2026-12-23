@@ -6,10 +6,10 @@
 
 **Status:** ready-for-agent
 
-- [ ] 同一 **Owner** 的对话写入同一个持久 Pi **Session**，守护进程重启后上下文仍在
-- [ ] 不同 **Owner** 的 **Session** 相互隔离
-- [ ] 配置中的 `cwd` 生效，未配置时默认 `/home/sunqiulei`
-- [ ] `owner_user_id` 可由首条 **Inbound** 自动认领并持久化，也可手工配置覆盖
-- [ ] 守护进程的 Pi **Session** 使用 Pi 默认模型与工具设置
+- [x] 同一 **Owner** 的对话写入同一个持久 Pi **Session**，守护进程重启后上下文仍在
+- [x] 不同 **Owner** 的 **Session** 相互隔离
+- [x] 配置中的 `cwd` 生效，未配置时默认 `/home/sunqiulei`
+- [x] `owner_user_id` 可由首条 **Inbound** 自动认领并持久化，也可手工配置覆盖
+- [x] 守护进程的 Pi **Session** 使用 Pi 默认模型与工具设置
 
 ## Comments
