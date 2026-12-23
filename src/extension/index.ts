@@ -93,8 +93,6 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       },
       onStatus: (nextStatus) => {
         status = nextStatus;
-        if (nextStatus.active) ctx.ui.setStatus('wechat-ilink', '微信已连接');
-        else ctx.ui.setStatus('wechat-ilink', `微信：${nextStatus.detail}`);
         if (nextStatus.detail.startsWith('错误')) notify(nextStatus.detail, 'error');
       },
     });
@@ -181,7 +179,6 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     handler: async (_args, ctx) => {
       await stopChannel();
       rmSync(join(stateDir, 'token.json'), { force: true });
-      ctx.ui.setStatus('wechat-ilink', undefined);
       ctx.ui.notify('微信通道已断开，本机凭证已删除；下次需要重新 /wechat-login 扫码', 'info');
     },
   });
