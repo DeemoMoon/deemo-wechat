@@ -77,14 +77,15 @@ test('channel injects Inbound text into the host session and sends the settled O
   try {
     await waitFor(() => host.injected.length === 1);
     assert.deepEqual(host.injected, ['你好']);
-    assert.equal(sentMessages(fake).length, 0, 'fast turn must not send an Ack');
+    await waitFor(() => sentMessages(fake).length >= 1);
+    assert.equal(sentMessages(fake)[0].item_list[0].text_item?.text, '收到，处理中，请稍等一会...');
 
     host.busy = false;
     await channel.onAgentSettled('Pi 回复：你好');
-    await waitFor(() => sentMessages(fake).length >= 1);
+    await waitFor(() => sentMessages(fake).length >= 2);
 
     const sent = sentMessages(fake);
-    assert.equal(sent[0].item_list[0].text_item?.text, 'Pi 回复：你好');
+    assert.equal(sent[1].item_list[0].text_item?.text, 'Pi 回复：你好');
     assert.ok(sent.every((m) => m.context_token === 'ctx-1' && m.to_user_id === 'owner@im.wechat'));
     assert.equal(loadConfig(stateDir).owner_user_id, 'owner@im.wechat');
     const typing = fake.requests.filter((r) => r.path === '/ilink/bot/sendtyping');
@@ -269,23 +270,3 @@ test('Push immediately after an Inbound sees the fresh Context Token', async () 
   }
 });
 
-test('Ack is sent only when the turn takes longer than the delay', async () => {
-  const fake = await startFakeIlink({
-    updates: [{ msgs: [textMessage('owner@im.wechat', '慢任务', 'ctx-slow')], cursor: 'cur-1' }],
-  });
-  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
-  const { channel, host } = await startChannelForTest(fake, stateDir, fakeHost(), { ackDelayMs: 10 });
-  try {
-    await waitFor(() => host.injected.length === 1);
-    await waitFor(() => sentMessages(fake).some((m) => m.item_list[0].text_item?.text === '收到，处理中…'));
-    assert.equal(sentMessages(fake).length, 1);
-    host.busy = false;
-    await channel.onAgentSettled('慢任务完成');
-    await waitFor(() => sentMessages(fake).some((m) => m.item_list[0].text_item?.text === '慢任务完成'));
-    const texts = sentMessages(fake).map((m) => m.item_list[0].text_item?.text);
-    assert.deepEqual(texts, ['收到，处理中…', '慢任务完成']);
-  } finally {
-    await channel.stop().catch(() => {});
-    await fake.close();
-  }
-});

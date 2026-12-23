@@ -38,17 +38,15 @@ export interface ChannelOptions {
   pollIntervalMs?: number;
   retryDelayMs?: number;
   maxQueue?: number;
-  ackDelayMs?: number;
 }
 
-const ACK_TEXT = '收到，处理中…';
+const ACK_TEXT = '收到，处理中，请稍等一会...';
 const UNSUPPORTED_TEXT = '暂不支持该消息类型';
 const EMPTY_POLL_BASE_MS = 50;
 const MAX_EMPTY_POLL_BACKOFF_MS = 2000;
 const DEFAULT_RETRY_BASE_MS = 1000;
 const DEFAULT_RETRY_MAX_MS = 30_000;
 const TYPING_REFRESH_MS = 5000;
-const DEFAULT_ACK_DELAY_MS = 10_000;
 const TYPING_TICKET_TTL_MS = 30 * 60 * 1000;
 const SESSION_PAUSE_MS = 60 * 60 * 1000;
 
@@ -71,7 +69,6 @@ export class WechatChannel {
   private pumpPromise?: Promise<void>;
   private pumpTimer?: ReturnType<typeof setTimeout>;
   private typingTimer?: ReturnType<typeof setTimeout>;
-  private ackTimer?: ReturnType<typeof setTimeout>;
   private typingTickets = new Map<string, { ticket: string; fetchedAt: number }>();
   private config: BotConfig = {};
   private store?: BotStateStore;
@@ -162,16 +159,8 @@ export class WechatChannel {
     }
   }
 
-  private clearAckTimer(): void {
-    if (this.ackTimer) {
-      clearTimeout(this.ackTimer);
-      this.ackTimer = undefined;
-    }
-  }
-
   private clearTimers(): void {
     this.clearTypingTimer();
-    this.clearAckTimer();
     if (this.pumpTimer) {
       clearTimeout(this.pumpTimer);
       this.pumpTimer = undefined;
@@ -185,7 +174,6 @@ export class WechatChannel {
     this.active = false;
     this.detail = detail;
     this.clearTimers();
-    this.clearAckTimer();
     this.ledger?.clear();
     this.current = undefined;
     this.pendingReply = undefined;
@@ -495,29 +483,22 @@ export class WechatChannel {
     this.currentTypingTicket = await this.getTypingTicket(message.fromUserId, message.contextToken!);
     if (this.stopController.signal.aborted) return;
     this.startTypingRefresh();
+    try {
+      await this.outbound(item, ACK_TEXT);
+    } catch (error) {
+      if (this.stopController.signal.aborted) return;
+      this.log(`发送 Ack 失败：to=${message.fromUserId}，${errorMessage(error)}`);
+    }
     while (this.options.host.isBusy() && !this.stopController.signal.aborted) {
       await sleep(25, this.stopController.signal);
     }
     if (this.stopController.signal.aborted) return;
     this.detail = '等待 Pi 处理 Inbound';
     this.emitStatus();
-    this.clearAckTimer();
-    const ackDelayMs = this.options.ackDelayMs ?? DEFAULT_ACK_DELAY_MS;
-    this.ackTimer = setTimeout(() => {
-      this.ackTimer = undefined;
-      if (this.current !== item || this.stopController.signal.aborted) return;
-      void this.outbound(item, ACK_TEXT).catch((error) => {
-        if (!this.stopController.signal.aborted) {
-          this.log(`发送 Ack 失败：to=${message.fromUserId}，${errorMessage(error)}`);
-        }
-      });
-    }, ackDelayMs);
-    this.ackTimer.unref?.();
     try {
       this.options.host.injectInbound(text);
     } catch (error) {
       this.log(`注入 Pi 会话失败：from=${message.fromUserId}，${errorMessage(error)}`);
-      this.clearAckTimer();
       this.clearTypingTimer();
       await this.sendTypingStatus(TYPING_STATUS_STOP);
       this.currentTypingTicket = undefined;
@@ -540,7 +521,6 @@ export class WechatChannel {
       this.schedulePump();
       return;
     }
-    this.clearAckTimer();
     this.clearTypingTimer();
     await this.sendTypingStatus(TYPING_STATUS_STOP);
     this.currentTypingTicket = undefined;
