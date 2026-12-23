@@ -10,8 +10,7 @@
 ## 两条传输（自动选择）
 
 1. **本地控制接口**（优先，Pi 扩展运行时存在）
-   - Unix domain socket：`$STATE_DIR/control.sock`（目录 0700、socket 0600，本机同用户可用）
-   - `$STATE_DIR` 默认 `~/.pi/agent/wechat-ilink`，可用环境变量 `WECHAT_ILINK_STATE_DIR` 覆盖
+   - Unix domain socket：`$STATE_DIR/control.sock`（目录 0700、socket 0600，本机同用户可用）。`STATE_DIR` 默认按当前项目路径解析为 `~/.pi/agent/wechat-ilink/projects/<项目名>-<路径哈希>/`，可用 `WECHAT_ILINK_STATE_DIR` 覆盖；CLI 以运行时的当前工作目录确定项目。
    - 使用扩展内存里的实时 Context Token（不读磁盘旧状态）
 2. **直连 CLI**（回退）
    - 无 socket / 连接失败 / 超时 / 本地接口 5xx 时，自动读取 `token.json` + `state.json` 直接调用 iLink `sendmessage`
@@ -99,7 +98,8 @@ Content-Type: application/json
 curl 示例：
 
 ```bash
-curl --unix-socket ~/.pi/agent/wechat-ilink/control.sock \
+STATE_DIR="$HOME/.pi/agent/wechat-ilink/projects/wechat-9f3a2c1b4e8d"
+curl --unix-socket "$STATE_DIR/control.sock" \
   -X POST http://localhost/send \
   -H 'Content-Type: application/json' \
   -d '{"text":"定时提醒：该喝水了"}'
@@ -140,7 +140,7 @@ def wechat_push(text: str) -> dict:
 
 - Linux/macOS：优先本地 Unix socket；不可用自动回退直连。
 - Windows：不支持 Unix socket，`wechat-push` 自动走直连回退（等价 `--direct`）。
-- 状态目录默认在用户目录下（`~/.pi/agent/wechat-ilink` 或 `%USERPROFILE%\.pi\agent\wechat-ilink`）。
+- 状态目录默认在用户目录下按项目分目录（`~/.pi/agent/wechat-ilink/projects/<项目名>-<路径哈希>`；Windows 为 `%USERPROFILE%\.pi\agent\wechat-ilink\projects\...`），可用 `WECHAT_ILINK_STATE_DIR` 覆盖。
 
 ## 探测能力
 
@@ -152,8 +152,8 @@ def wechat_push(text: str) -> dict:
   "version": "0.1.0",
   "apiVersion": "1",
   "transports": ["unix-socket", "direct-cli"],
-  "socketPath": "/home/user/.pi/agent/wechat-ilink/control.sock",
-  "stateDir": "/home/user/.pi/agent/wechat-ilink",
+  "socketPath": "/home/user/.pi/agent/wechat-ilink/projects/wechat-9f3a2c1b4e8d/control.sock",
+  "stateDir": "/home/user/.pi/agent/wechat-ilink/projects/wechat-9f3a2c1b4e8d",
   "limits": {"maxTextLength": 20000, "maxBodyBytes": 65536, "chunkChars": 2000},
   "options": ["--json", "--stdin", "--direct", "--timeout", "--capabilities", "--version", "--help"],
   "errorCodes": ["USAGE", "NO_CREDENTIALS", "NO_OWNER", "TOKEN_EXPIRED", "NOT_CONNECTED", "SEND_FAILED", "INVALID_RESPONSE", "TIMEOUT"],

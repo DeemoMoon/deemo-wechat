@@ -9,7 +9,7 @@ import { login } from '../ilink/login.ts';
 import { createFileLogger, type FileLogger } from '../log.ts';
 import { removePrivateJson } from '../state/private-json.ts';
 import { loadState } from '../state/state-store.ts';
-import { defaultStateDir, loadCredentials } from '../state/token-store.ts';
+import { loadCredentials, resolveStateDir } from '../state/token-store.ts';
 import { errorMessage } from '../util.ts';
 import { WechatChannel, type ChannelStatus } from './channel.ts';
 import { PANEL_WIDTH, WechatPanel, type PanelPhase, type WechatPanelActions, type WechatPanelState } from './panel.ts';
@@ -42,10 +42,16 @@ function assistantText(message: { role?: string; content?: unknown }): string | 
 }
 
 export default function wechatIlinkExtension(pi: ExtensionAPI) {
-  const stateDir = defaultStateDir();
+  let stateDir = resolveStateDir();
   let fileLog: FileLogger | undefined;
   const log = (message: string) => {
-    fileLog ??= createFileLogger(process.env.WECHAT_ILINK_LOG_FILE ?? join(stateDir, 'wechat-ilink.log'));
+    const logFile = process.env.WECHAT_ILINK_LOG_FILE ?? join(stateDir, 'wechat-ilink.log');
+    if (fileLog && fileLog.path !== logFile) {
+      const previous = fileLog;
+      fileLog = undefined;
+      void previous.flush().catch((error) => console.error(`[wechat-ilink] 刷新日志失败：${errorMessage(error)}`));
+    }
+    fileLog ??= createFileLogger(logFile);
     fileLog(message);
   };
 
@@ -552,7 +558,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     },
   });
 
-  pi.registerTool(createWechatSendTool({ stateDir, log }));
+  pi.registerTool(createWechatSendTool({ stateDir: () => stateDir, log }));
 
   pi.registerTool({
     name: 'list_sessions',
@@ -675,6 +681,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   });
 
   pi.on('session_start', async (event, ctx) => {
+    stateDir = resolveStateDir(ctx.cwd);
     activeCtx = ctx;
     disposed = false;
     busy = false;

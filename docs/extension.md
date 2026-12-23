@@ -45,11 +45,11 @@ pi -e ./src/extension/index.ts  # 临时加载，不改全局配置
 ## 常驻后台（可选）
 
 ```bash
-tmux new-session -d -s pi 'cd /home/sunqiulei && pi'
+tmux new-session -d -s pi 'cd /path/to/project && pi'
 # 需要开机自启时写 systemd --user unit，ExecStart 用 tmux 命令即可
 ```
 
-日志：`~/.pi/agent/wechat-ilink/wechat-ilink.log`（或 `WECHAT_ILINK_LOG_FILE` 覆盖）。状态目录：`~/.pi/agent/wechat-ilink/`（`WECHAT_ILINK_STATE_DIR` 可覆盖），包含 `token.json`、`config.json`、`state.json`、`lock`、`control.sock`（运行时）。
+状态目录：默认按当前项目路径分目录 `~/.pi/agent/wechat-ilink/projects/<项目名>-<路径哈希>/`，每个项目独立包含 `token.json`、`config.json`、`state.json`、`lock`、`control.sock`（运行时）和日志 `wechat-ilink.log`；`WECHAT_ILINK_STATE_DIR` 可显式覆盖，`WECHAT_ILINK_LOG_FILE` 可覆盖日志路径。旧版全局目录下的扁平状态文件不再读取，升级后需在项目里重新扫码登录。
 
 ## 外部程序触发推送
 
