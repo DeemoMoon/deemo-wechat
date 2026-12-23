@@ -30,6 +30,7 @@ pi -e ./src/extension/index.ts  # 临时加载，不改全局配置
 - `list_sessions()`：列出最近会话
 - `create_session({ cwd?, name? })`：校验/创建会话文件，安排本轮结束后切换
 - `switch_session({ session })`：按 id/前缀/名称/路径切换，本轮结束后生效（内部经 `/wechat-session apply` 桥接）
+- 会话创建/切换完成后，若微信通道在线，会由程序直接向微信发送固定反馈（例如 `已创建并切换到会话：…（工作目录：…）` / `已切换到会话：…（工作目录：…）`；失败发 `切换会话失败：…`），不依赖 LLM 生成
 
 ## 行为
 

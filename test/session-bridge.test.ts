@@ -18,6 +18,16 @@ test('SessionBridge keeps only the latest pending switch and consumes it once', 
   assert.equal(bridge.take(second), undefined);
 });
 
+test('SessionBridge records create action and WeChat notification intent', () => {
+  const bridge = new SessionBridge();
+  const token = bridge.schedule(info('created'), { action: 'create', notifyWechat: true });
+  const entry = bridge.takeEntry(token);
+  assert.equal(entry?.session.id, 'created');
+  assert.equal(entry?.action, 'create');
+  assert.equal(entry?.notifyWechat, true);
+  assert.equal(bridge.takeEntry(token), undefined);
+});
+
 test('SessionBridge clear drops any pending switch', () => {
   const bridge = new SessionBridge();
   bridge.schedule(info('a'));

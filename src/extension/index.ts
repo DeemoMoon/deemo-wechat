@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { PushError } from '../bridge/push.ts';
+import { PushError, pushText } from '../bridge/push.ts';
 import { createWechatSendTool } from '../bridge/push-tool.ts';
 import { login } from '../ilink/login.ts';
 import { createFileLogger, type FileLogger } from '../log.ts';
@@ -75,6 +75,19 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
 
   const sessionLabel = (session: SessionInfo): string =>
     session.name ? `${session.id.slice(0, 8)}（${session.name}）` : session.id.slice(0, 8);
+
+  const sendSessionFeedback = async (text: string, allowDirect: boolean): Promise<void> => {
+    try {
+      if (channel?.status().active) {
+        await channel.sendPush(text);
+        return;
+      }
+      if (!allowDirect) return;
+      await pushText({ stateDir, text, log });
+    } catch (error) {
+      log(`发送会话反馈失败：${errorMessage(error)}`);
+    }
+  };
 
   const expandHome = (value: string): string =>
     value === '~' ? homedir() : value.startsWith('~/') ? join(homedir(), value.slice(2)) : value;
@@ -529,7 +542,10 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       try {
         const targetCwd = params.cwd ? resolve(ctx.cwd, expandHome(params.cwd)) : ctx.cwd;
         const session = await createSessionFile({ cwd: targetCwd, name: params.name });
-        sessionBridge.schedule(session);
+        sessionBridge.schedule(session, {
+          action: 'create',
+          notifyWechat: activeRunIsChannel || Boolean(channel?.status().active),
+        });
         return {
           content: [
             {
@@ -562,7 +578,10 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
           isError: true,
         };
       }
-      sessionBridge.schedule(session);
+      sessionBridge.schedule(session, {
+        action: 'switch',
+        notifyWechat: activeRunIsChannel || Boolean(channel?.status().active),
+      });
       return {
         content: [
           {
@@ -585,19 +604,28 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       }
       if (trimmed.startsWith('apply ')) {
         const token = trimmed.slice('apply '.length).trim();
-        const session = sessionBridge.take(token);
-        if (!session) {
+        const entry = sessionBridge.takeEntry(token);
+        if (!entry) {
           ctx.ui.notify('待切换的会话请求已失效', 'warning');
           return;
         }
+        const { session, action } = entry;
+        const notifyWechat = entry.notifyWechat && Boolean(channel?.status().active);
+        const label = sessionLabel(session);
+        const feedback = action === 'create'
+          ? `已创建并切换到会话：${label}（工作目录：${session.cwd}）`
+          : `已切换到会话：${label}（工作目录：${session.cwd}）`;
         try {
           await ctx.switchSession(session.path, {
             withSession: async (next) => {
-              next.ui.notify(`已切换到会话：${sessionLabel(session)}（cwd=${session.cwd}）`, 'info');
+              next.ui.notify(feedback, 'info');
+              if (notifyWechat) await sendSessionFeedback(feedback, true);
             },
           });
         } catch (error) {
-          ctx.ui.notify(`切换会话失败：${errorMessage(error)}`, 'error');
+          const message = errorMessage(error);
+          ctx.ui.notify(`切换会话失败：${message}`, 'error');
+          if (notifyWechat) await sendSessionFeedback(`切换会话失败：${message}`, true);
         }
         return;
       }
@@ -608,11 +636,20 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
           ctx.ui.notify(`找不到会话：${query}`, 'warning');
           return;
         }
-        await ctx.switchSession(session.path, {
-          withSession: async (next) => {
-            next.ui.notify(`已切换到会话：${sessionLabel(session)}`, 'info');
-          },
-        });
+        const notifyWechat = Boolean(channel?.status().active);
+        const feedback = `已切换到会话：${sessionLabel(session)}（工作目录：${session.cwd}）`;
+        try {
+          await ctx.switchSession(session.path, {
+            withSession: async (next) => {
+              next.ui.notify(feedback, 'info');
+              if (notifyWechat) await sendSessionFeedback(feedback, true);
+            },
+          });
+        } catch (error) {
+          const message = errorMessage(error);
+          ctx.ui.notify(`切换会话失败：${message}`, 'error');
+          if (notifyWechat) await sendSessionFeedback(`切换会话失败：${message}`, true);
+        }
         return;
       }
       ctx.ui.notify('用法：/wechat-session list | switch <id|名称|路径>', 'info');
