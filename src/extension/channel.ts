@@ -112,7 +112,7 @@ export class WechatChannel {
   }
 
   async start(): Promise<void> {
-    const { baseUrl, botToken, stateDir, host } = this.options;
+    const { baseUrl, botToken, stateDir } = this.options;
     const stateDirPath = stateDir;
     acquireLock(stateDirPath);
     try {
@@ -130,7 +130,6 @@ export class WechatChannel {
         this.detail = `错误：${errorMessage(error)}`;
         this.log(`微信通道异常：${errorMessage(error)}`);
         this.emitStatus();
-        void host;
       });
     } catch (error) {
       releaseLock(stateDirPath);

@@ -21,13 +21,13 @@ export function createFileLogger(file: string = projectLogFile(), maxBytes: numb
         renameSync(file, `${file}.1`);
       }
     } catch {
-      // rotation is best-effort; logging must never take the daemon down
+      // rotation is best-effort; logging must never take the process down
     }
     try {
       appendFileSync(file, `${new Date().toISOString()} ${message}\n`, { mode: 0o600 });
       chmodSync(file, 0o600);
     } catch {
-      // logging must never take the daemon down
+      // logging must never take the process down
     }
   }) as FileLogger;
   logger.path = file;

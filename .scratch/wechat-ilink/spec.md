@@ -1,5 +1,7 @@
 # Spec: 微信 iLink Bot 接入 Pi
 
+> 历史记录：本 spec 与 tickets 01–06 覆盖独立 SDK 守护进程阶段（`pnpm ilink:start`）。当前主用法已改为 Pi 扩展（见 `docs/extension.md`、`docs/adr/0002-pi-extension-channel.md`）；守护进程保留为 headless 备选。
+
 Status: ready-for-agent
 
 ## Problem Statement
@@ -93,5 +95,5 @@ Status: ready-for-agent
 
 - Protocol reference and source links: `docs/ilink.md`.
 - Domain vocabulary: `GLOSSARY.md` (Bot, Owner, Session, Inbound, Outbound, Context Token, Cursor, Push).
-- Architecture rationale: `docs/adr/0001-sdk-daemon-over-extension.md`.
+- Architecture rationale: `docs/adr/0002-pi-extension-channel.md`.
 - iLink is an official but evolving Tencent channel; endpoints and limits may change, and Tencent may rate-limit or terminate service, so failures must surface rather than be assumed successful.

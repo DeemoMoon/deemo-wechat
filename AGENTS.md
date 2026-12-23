@@ -12,7 +12,7 @@ A user message containing only a `<skill name="...">` block means: run that skil
 - WeChat iLink Bot protocol notes and source links: `docs/ilink.md`
 - Pi extension (main usage, WeChat = current Pi session): `docs/extension.md`
 - Review standards: `CODING_STANDARDS.md`
-- Runtime logs: `logs/wechat-ilink.log` (`pnpm ilink:logs` prints the tail)
+- Runtime logs: extension/CLI logs at `~/.pi/agent/wechat-ilink/wechat-ilink.log`; headless daemon also writes `logs/wechat-ilink.log` (`pnpm ilink:logs`)
 - Spec and tickets: `.scratch/wechat-ilink/`
 
 ## Agent skills
@@ -20,10 +20,6 @@ A user message containing only a `<skill name="...">` block means: run that skil
 ### Issue tracker
 
 Issues and specs live as markdown files under `.scratch/<feature>/` in this repo. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 

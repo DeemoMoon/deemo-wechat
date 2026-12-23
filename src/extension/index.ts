@@ -50,7 +50,7 @@ class QrOverlay {
   invalidate(): void {}
 }
 
-export default function wechatIlInkExtension(pi: ExtensionAPI) {
+export default function wechatIlinkExtension(pi: ExtensionAPI) {
   const stateDir = defaultStateDir();
   let fileLog: FileLogger | undefined;
   const log = (message: string) => {
