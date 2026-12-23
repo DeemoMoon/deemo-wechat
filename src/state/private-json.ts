@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFile, chmod, mkdir, writeFile, rename, rm } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, chmodSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function readPrivateJson<T>(dir: string, name: string): T | null {
@@ -25,3 +26,19 @@ export function writePrivateJson(dir: string, name: string, value: unknown): voi
     throw error;
   }
 }
+
+export async function writePrivateJsonAsync(dir: string, name: string, value: unknown): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700);
+  const file = join(dir, name);
+  const temp = `${file}.tmp.${process.pid}`;
+  try {
+    await writeFile(temp, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+    await chmod(temp, 0o600);
+    await rename(temp, file);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+

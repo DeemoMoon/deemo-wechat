@@ -84,11 +84,13 @@ test('file logger appends timestamped private lines, rotates, and reads tails', 
 
   log('发出 Outbound：to=owner，长度=7');
   log('收到 Inbound：from=owner，类型=text');
+  await log.flush();
   assert.equal(statSync(file).mode & 0o777, 0o600);
   const lines = readFileSync(file, 'utf8').trim().split('\n');
   assert.equal(lines.length, 2);
   assert.match(lines[0], /^\d{4}-\d{2}-\d{2}T.* 发出 Outbound：to=owner，长度=7$/);
 
   log('第三次日志会把旧文件轮转掉');
+  await log.flush();
   assert.ok(statSync(`${file}.1`).isFile());
 });

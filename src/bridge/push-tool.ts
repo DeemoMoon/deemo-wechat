@@ -21,13 +21,14 @@ export function createWechatSendTool(
     description:
       '通过微信向 Owner 发送一条 Push 消息。仅当最近 24 小时内收到过 Owner 的微信消息（Context Token 仍有效）时可用。',
     parameters,
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params, signal) {
       try {
         const result = await pushText({
           stateDir: options.stateDir,
           text: params.text,
           now: options.now,
           log: options.log,
+          signal,
         });
         return {
           content: [{ type: 'text', text: `已通过微信发送（${result.chunks} 段）` }],

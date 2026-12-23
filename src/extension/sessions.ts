@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
+import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 
 export interface SessionInfo {
@@ -11,79 +13,103 @@ export interface SessionInfo {
   updatedAt: number;
 }
 
+interface CacheEntry {
+  mtimeMs: number;
+  size: number;
+  info?: SessionInfo;
+}
+
+const cache = new Map<string, CacheEntry>();
+const MAX_SCAN = 200;
+
 function defaultRoots(): string[] {
   if (process.env.PI_CODING_AGENT_SESSION_DIR) return [process.env.PI_CODING_AGENT_SESSION_DIR];
   const agentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent');
   return [join(agentDir, 'sessions')];
 }
 
-function walkJsonl(dir: string, out: string[] = []): string[] {
-  if (!existsSync(dir)) return out;
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    let stats;
-    try {
-      stats = statSync(full);
-    } catch {
-      continue;
-    }
-    if (stats.isDirectory()) walkJsonl(full, out);
-    else if (name.endsWith('.jsonl')) out.push(full);
+async function collectJsonl(dir: string, out: string[] = []): Promise<string[]> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) await collectJsonl(full, out);
+    else if (entry.name.endsWith('.jsonl')) out.push(full);
   }
   return out;
 }
 
-function readSessionInfo(path: string): SessionInfo | undefined {
-  let raw: string;
-  try {
-    raw = readFileSync(path, 'utf8');
-  } catch {
-    return undefined;
-  }
-  const lines = raw.split('\n').filter(Boolean);
-  let header: any;
-  try {
-    header = JSON.parse(lines[0] ?? '');
-  } catch {
-    return undefined;
-  }
-  if (header?.type !== 'session' || typeof header.id !== 'string') return undefined;
+async function scanSession(path: string, mtimeMs: number, size: number): Promise<SessionInfo | undefined> {
+  const cached = cache.get(path);
+  if (cached && cached.mtimeMs === mtimeMs && cached.size === size) return cached.info;
 
+  let header: any;
   let name: string | undefined;
-  for (const line of lines) {
-    try {
-      const entry = JSON.parse(line);
-      if (entry?.type === 'session_info' && typeof entry.name === 'string') name = entry.name;
-    } catch {
-      // ignore malformed lines
-    }
-  }
-  let updatedAt = 0;
   try {
-    updatedAt = statSync(path).mtimeMs;
+    const lines = createInterface({ input: createReadStream(path, { encoding: 'utf8' }), crlfDelay: Infinity });
+    let first = true;
+    for await (const line of lines) {
+      if (first) {
+        first = false;
+        try {
+          header = JSON.parse(line);
+        } catch {
+          header = undefined;
+        }
+        if (header?.type !== 'session' || typeof header.id !== 'string') {
+          lines.close();
+          cache.set(path, { mtimeMs, size, info: undefined });
+          return undefined;
+        }
+        continue;
+      }
+      if (!line.includes('"session_info"')) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (entry?.type === 'session_info' && typeof entry.name === 'string') name = entry.name;
+      } catch {
+        // ignore malformed lines
+      }
+    }
   } catch {
-    // ignore
+    return undefined;
   }
-  return {
+  const info: SessionInfo = {
     id: header.id,
     path,
     cwd: typeof header.cwd === 'string' ? header.cwd : '',
     ...(name ? { name } : {}),
-    updatedAt,
+    updatedAt: mtimeMs,
   };
+  cache.set(path, { mtimeMs, size, info });
+  return info;
 }
 
-export function listSessions(options: { roots?: string[]; limit?: number } = {}): SessionInfo[] {
+export async function listSessions(options: { roots?: string[]; limit?: number } = {}): Promise<SessionInfo[]> {
   const roots = options.roots ?? defaultRoots();
-  const sessions: SessionInfo[] = [];
-  for (const root of roots) {
-    for (const path of walkJsonl(root)) {
-      const info = readSessionInfo(path);
-      if (info) sessions.push(info);
+  const paths: string[] = [];
+  for (const root of roots) await collectJsonl(root, paths);
+  const stats: Array<{ path: string; mtimeMs: number; size: number }> = [];
+  for (const path of paths) {
+    try {
+      const s = await stat(path);
+      stats.push({ path, mtimeMs: s.mtimeMs, size: s.size });
+    } catch {
+      // file vanished
     }
   }
-  sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-  return sessions.slice(0, options.limit ?? 20);
+  stats.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const sessions: SessionInfo[] = [];
+  for (const { path, mtimeMs, size } of stats.slice(0, MAX_SCAN)) {
+    const info = await scanSession(path, mtimeMs, size);
+    if (info) sessions.push(info);
+    if (sessions.length >= (options.limit ?? 20)) break;
+  }
+  return sessions;
 }
 
 export function formatSessionList(sessions: SessionInfo[], currentPath?: string): string {
@@ -97,12 +123,16 @@ export function formatSessionList(sessions: SessionInfo[], currentPath?: string)
     .join('\n');
 }
 
-export function resolveSession(query: string, sessions: SessionInfo[]): SessionInfo | undefined {
+export async function resolveSession(query: string, sessions: SessionInfo[]): Promise<SessionInfo | undefined> {
   const trimmed = query.trim();
   if (!trimmed) return undefined;
-  if (existsSync(trimmed) && statSync(trimmed).isFile()) {
-    const info = readSessionInfo(trimmed);
-    if (info) return info;
+  if (existsSync(trimmed)) {
+    try {
+      const s = await stat(trimmed);
+      if (s.isFile()) return await scanSession(trimmed, s.mtimeMs, s.size);
+    } catch {
+      // fall through
+    }
   }
   const byId = sessions.find((s) => s.id === trimmed);
   if (byId) return byId;
@@ -113,25 +143,28 @@ export function resolveSession(query: string, sessions: SessionInfo[]): SessionI
   return undefined;
 }
 
-export function createSessionFile(options: { cwd: string; name?: string; sessionDir?: string }): SessionInfo {
+export async function createSessionFile(options: {
+  cwd: string;
+  name?: string;
+  sessionDir?: string;
+}): Promise<SessionInfo> {
   const cwd = isAbsolute(options.cwd) ? options.cwd : resolve(options.cwd);
-  if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
-    throw new Error(`工作目录不存在或不是目录：${cwd}`);
-  }
+  if (!existsSync(cwd)) throw new Error(`工作目录不存在或不是目录：${cwd}`);
+  const cwdStat = await stat(cwd);
+  if (!cwdStat.isDirectory()) throw new Error(`工作目录不存在或不是目录：${cwd}`);
+
   const manager = SessionManager.create(cwd, options.sessionDir ?? process.env.PI_CODING_AGENT_SESSION_DIR);
   const path = manager.newSession();
   if (!path) throw new Error('无法创建会话文件');
   if (options.name) manager.appendSessionInfo(options.name);
   const header = manager.getHeader();
   const entries = manager.getEntries();
-  mkdirSync(dirname(path), { recursive: true });
+  await mkdir(dirname(path), { recursive: true });
   const lines = [header, ...entries].filter(Boolean).map((entry) => JSON.stringify(entry));
-  writeFileSync(path, `${lines.join('\n')}\n`);
-  const info = readSessionInfo(path);
+  await writeFile(path, `${lines.join('\n')}\n`);
+  const s = await stat(path);
+  cache.delete(path);
+  const info = await scanSession(path, s.mtimeMs, s.size);
   if (!info) throw new Error('新会话文件无法读取');
   return info;
-}
-
-export function sessionBasename(path: string): string {
-  return basename(path);
 }

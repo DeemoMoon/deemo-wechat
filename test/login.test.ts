@@ -125,3 +125,23 @@ test('login sends a fresh X-WECHAT-UIN on every request', async () => {
     await fake.close();
   }
 });
+
+test('login can be cancelled with an AbortSignal', async () => {
+  const fake = await startFakeIlink({ statuses: [{ status: 'waiting' }] });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const controller = new AbortController();
+  try {
+    const promise = login({
+      baseUrl: fake.baseUrl,
+      stateDir,
+      displayQr: () => {},
+      pollIntervalMs: 50,
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 10);
+    await assert.rejects(promise, /登录已取消/);
+    assert.equal(loadCredentials(stateDir), null);
+  } finally {
+    await fake.close();
+  }
+});

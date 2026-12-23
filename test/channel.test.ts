@@ -203,3 +203,30 @@ test('a second channel cannot poll the same Bot while the lock is held', async (
     await fake.close();
   }
 });
+
+test('fatal iLink rejection marks the channel inactive, reports error, and releases the lock', async () => {
+  const fake = await startFakeIlink({
+    updates: [],
+    failures: { '/ilink/bot/getupdates': { status: 200, body: { ret: -1 } } },
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const statuses: Array<{ active: boolean; detail: string }> = [];
+  const channel = new WechatChannel({
+    baseUrl: fake.baseUrl,
+    botToken: 'tok-test',
+    stateDir,
+    host: fakeHost(),
+    pollIntervalMs: 5,
+    onStatus: (status) => statuses.push({ active: status.active, detail: status.detail }),
+  });
+  try {
+    await channel.start();
+    await waitFor(() => statuses.some((s) => !s.active && s.detail.includes('错误')));
+    assert.equal(channel.status().active, false);
+    acquireLock(stateDir);
+    releaseLock(stateDir);
+  } finally {
+    await channel.stop().catch(() => {});
+    await fake.close();
+  }
+});

@@ -75,6 +75,7 @@ export interface PushOptions {
   state?: BotState;
   now?: () => number;
   log?: (message: string) => void;
+  signal?: AbortSignal;
 }
 
 export interface PushResult {
@@ -100,7 +101,7 @@ export async function pushText(options: PushOptions): Promise<PushResult> {
       toUserId: target.ownerUserId,
       text: chunk,
       contextToken: target.contextToken,
-    });
+    }, { signal: options.signal });
     options.log?.(`发出 Push：to=${target.ownerUserId}，长度=${chunk.length}`);
   }
   return {

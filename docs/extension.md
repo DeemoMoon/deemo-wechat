@@ -20,7 +20,7 @@ pi -e ./src/extension/index.ts
 | 命令 | 作用 |
 |---|---|
 | `/wechat-login` | 扫码登录（已有凭证则直接绑定）；把当前 Pi 进程接到 Bot |
-| `/wechat-logout` | 断开通道并删除本机凭证 |
+| `/wechat-logout` | 断开通道并删除本机凭证（`token.json`）与状态（`state.json` / `config.json`） |
 | `/wechat-status` | 查看连接状态、Owner、状态目录、日志路径 |
 | `/wechat-session` | 会话管理：`list` 列出会话、`switch <id|名称|路径>` 手动切换（也作模型会话工具的内部桥接命令） |
 

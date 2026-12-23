@@ -9,6 +9,7 @@ import { login } from '../ilink/login.ts';
 import { createFileLogger, type FileLogger } from '../log.ts';
 import { defaultStateDir, loadCredentials } from '../state/token-store.ts';
 import { WechatChannel, type ChannelStatus } from './channel.ts';
+import { SessionBridge } from './session-bridge.ts';
 import { createSessionFile, formatSessionList, listSessions, resolveSession, type SessionInfo } from './sessions.ts';
 
 const require = createRequire(import.meta.url);
@@ -38,18 +39,22 @@ function assistantText(message: { role?: string; content?: unknown }): string | 
 class QrOverlay {
   focused = false;
   private readonly lines: string[];
-  private readonly done: () => void;
-  constructor(lines: string[], done: () => void) {
+  private readonly onDismiss: () => void;
+  constructor(lines: string[], onDismiss: () => void) {
     this.lines = lines;
-    this.done = done;
+    this.onDismiss = onDismiss;
   }
   handleInput(data: string): void {
-    if (data === "\u001b" || data === "\r" || data === "\n") this.done();
+    if (data === '\u001b' || data === '\r' || data === '\n') this.onDismiss();
   }
   render(_width: number): string[] {
     return this.lines;
   }
   invalidate(): void {}
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export default function wechatIlinkExtension(pi: ExtensionAPI) {
@@ -61,19 +66,20 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   };
 
   let channel: WechatChannel | undefined;
+  let channelGeneration = 0;
+  let startTask: Promise<void> | undefined;
+  let disposed = false;
   let status: ChannelStatus = { active: false, detail: '未激活' };
   let busy = false;
   let lastAssistantText: string | undefined;
+  let pendingInjectionText: string | undefined;
+  let activeRunIsChannel = false;
   let activeCtx: ExtensionContext | undefined;
-  let pendingSwitchSeq = 0;
-  let pendingSwitchId: string | undefined;
-  const pendingSwitches = new Map<string, SessionInfo>();
+  let loginInProgress = false;
+  const sessionBridge = new SessionBridge();
 
-  const scheduleSwitch = (session: SessionInfo): string => {
-    const id = String((pendingSwitchSeq += 1));
-    pendingSwitches.set(id, session);
-    pendingSwitchId = id;
-    return id;
+  const notify = (message: string, type: 'info' | 'warning' | 'error' = 'info') => {
+    activeCtx?.ui.notify(message, type);
   };
 
   const sessionLabel = (session: SessionInfo): string =>
@@ -82,21 +88,32 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   const expandHome = (value: string): string =>
     value === '~' ? homedir() : value.startsWith('~/') ? join(homedir(), value.slice(2)) : value;
 
-  const notify = (message: string, type: 'info' | 'warning' | 'error' = 'info') => {
-    activeCtx?.ui.notify(message, type);
+  const stopChannel = async (): Promise<void> => {
+    channelGeneration += 1;
+    const current = channel;
+    channel = undefined;
+    const pendingStart = startTask;
+    if (pendingStart) await pendingStart.catch(() => {});
+    if (current) await current.stop();
   };
 
   const startChannel = async (ctx: ExtensionContext): Promise<void> => {
     activeCtx = ctx;
-    if (channel) {
+    if (channel?.status().active) {
       ctx.ui.notify(`微信通道已连接（Owner: ${status.ownerUserId ?? '待认领'}）`, 'info');
       return;
+    }
+    if (channel) {
+      await stopChannel();
+      channelGeneration += 1;
     }
     const credentials = loadCredentials(stateDir);
     if (!credentials) {
       ctx.ui.notify('尚未登录：先运行 /wechat-login 扫码绑定', 'warning');
       return;
     }
+    const generation = channelGeneration;
+    const holder: { channel?: WechatChannel } = {};
     const next = new WechatChannel({
       baseUrl: credentials.baseUrl,
       botToken: credentials.botToken,
@@ -106,49 +123,65 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
         isBusy: () => busy,
         injectInbound: (text) => {
           lastAssistantText = undefined;
+          pendingInjectionText = text;
+          busy = true;
           pi.sendUserMessage(text, { deliverAs: 'followUp' });
         },
       },
       onStatus: (nextStatus) => {
         status = nextStatus;
-        if (nextStatus.detail.startsWith('错误')) notify(nextStatus.detail, 'error');
+        if (!nextStatus.active && nextStatus.detail.startsWith('错误')) {
+          if (channel === holder.channel) channel = undefined;
+          notify(nextStatus.detail, 'error');
+        }
       },
     });
-    try {
-      await next.start();
-      channel = next;
-      log('扩展已接管微信通道');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      notify(`微信通道启动失败：${message}`, 'warning');
-      log(`微信通道启动失败：${message}`);
-    }
-  };
-
-  const stopChannel = async (): Promise<void> => {
-    const current = channel;
-    channel = undefined;
-    if (!current) return;
-    await current.stop();
-    log('微信通道已停止');
+    holder.channel = next;
+    let task: Promise<void> | undefined;
+    task = (async () => {
+      try {
+        await next.start();
+        if (generation !== channelGeneration || disposed) {
+          await next.stop();
+          return;
+        }
+        channel = next;
+        log('扩展已接管微信通道');
+      } catch (error) {
+        const message = errorMessage(error);
+        notify(`微信通道启动失败：${message}`, 'warning');
+        log(`微信通道启动失败：${message}`);
+      } finally {
+        if (startTask === task) startTask = undefined;
+      }
+    })();
+    startTask = task;
+    await task;
   };
 
   const runLogin = async (ctx: ExtensionCommandContext) => {
+    if (loginInProgress) throw new Error('登录已在进行中');
+    loginInProgress = true;
     activeCtx = ctx;
+    const abort = new AbortController();
     let closeOverlay: (() => void) | undefined;
     let overlayDone: Promise<unknown> | undefined;
-    const credentials = await (async () => {
+    try {
       const loginPromise = login({
         baseUrl: process.env.WECHAT_ILINK_BASE_URL ?? DEFAULT_BASE_URL,
         stateDir,
         log,
+        signal: abort.signal,
         displayQr: (content) => {
           const lines = renderQrLines(content);
           if (ctx.hasUI) {
             overlayDone = ctx.ui.custom<void>(
               (_tui, _theme, _kb, done) => {
                 closeOverlay = () => done(undefined);
-                return new QrOverlay([...lines, '', '扫码确认后自动关闭（Esc 关闭）'], () => done(undefined));
+                return new QrOverlay([...lines, '', '扫码确认后自动关闭（Esc 取消）'], () => {
+                  abort.abort();
+                  done(undefined);
+                });
               },
               { overlay: true },
             );
@@ -163,15 +196,16 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
         closeOverlay?.();
         await overlayDone?.catch(() => {});
       }
-    })();
-    return credentials;
+    } finally {
+      loginInProgress = false;
+    }
   };
 
   pi.registerCommand('wechat-login', {
     description: '扫码登录微信 iLink Bot，并把当前 Pi 会话绑定为微信会话',
     handler: async (_args, ctx) => {
       activeCtx = ctx;
-      if (channel) {
+      if (channel?.status().active) {
         ctx.ui.notify(`微信通道已连接（Owner: ${status.ownerUserId ?? '待认领'}）`, 'info');
         return;
       }
@@ -181,23 +215,26 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
           ctx.ui.notify('正在获取登录二维码…', 'info');
           await runLogin(ctx);
         } catch (error) {
-          ctx.ui.notify(`登录失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+          ctx.ui.notify(`登录失败：${errorMessage(error)}`, 'error');
           return;
         }
       }
       await startChannel(ctx);
-      if (channel) {
+      if (channel?.status().active) {
         ctx.ui.notify('微信已绑定：之后的微信消息会进入当前 Pi 会话；当前会话的回复会发回微信', 'info');
       }
     },
   });
 
   pi.registerCommand('wechat-logout', {
-    description: '断开微信通道并删除本机 Bot 凭证',
+    description: '断开微信通道并删除本机 Bot 凭证与状态',
     handler: async (_args, ctx) => {
       await stopChannel();
-      rmSync(join(stateDir, 'token.json'), { force: true });
-      ctx.ui.notify('微信通道已断开，本机凭证已删除；下次需要重新 /wechat-login 扫码', 'info');
+      sessionBridge.clear();
+      for (const name of ['token.json', 'state.json', 'config.json']) {
+        rmSync(join(stateDir, name), { force: true });
+      }
+      ctx.ui.notify('微信通道已断开，本机凭证与状态已清除；下次需要重新 /wechat-login 扫码', 'info');
     },
   });
 
@@ -216,7 +253,6 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     },
   });
 
-
   pi.registerTool(createWechatSendTool({ stateDir, log }));
 
   pi.registerTool({
@@ -225,7 +261,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     description: '列出可切换的 Pi 会话（id、名称、工作目录）；用于查看历史会话并挑选要切换的目标。',
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-      const sessions = listSessions();
+      const sessions = await listSessions();
       const current = ctx?.sessionManager?.getSessionFile?.();
       return { content: [{ type: 'text', text: formatSessionList(sessions, current) }], details: {} };
     },
@@ -243,8 +279,8 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       try {
         const targetCwd = params.cwd ? resolve(ctx.cwd, expandHome(params.cwd)) : ctx.cwd;
-        const session = createSessionFile({ cwd: targetCwd, name: params.name });
-        scheduleSwitch(session);
+        const session = await createSessionFile({ cwd: targetCwd, name: params.name });
+        sessionBridge.schedule(session);
         return {
           content: [
             {
@@ -255,7 +291,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
           details: { sessionId: session.id, path: session.path, cwd: session.cwd },
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = errorMessage(error);
         return { content: [{ type: 'text', text: `创建会话失败：${message}` }], details: { error: message }, isError: true };
       }
     },
@@ -269,7 +305,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       session: Type.String({ description: '会话 id、id 前缀、会话名称或 .jsonl 路径' }),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
-      const session = resolveSession(params.session, listSessions());
+      const session = await resolveSession(params.session, await listSessions());
       if (!session) {
         return {
           content: [{ type: 'text', text: `找不到会话：${params.session}。可先调用 list_sessions 查看。` }],
@@ -277,7 +313,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
           isError: true,
         };
       }
-      scheduleSwitch(session);
+      sessionBridge.schedule(session);
       return {
         content: [
           {
@@ -295,13 +331,12 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       const trimmed = args.trim();
       if (!trimmed || trimmed === 'list') {
-        ctx.ui.notify(formatSessionList(listSessions(), ctx.sessionManager.getSessionFile()), 'info');
+        ctx.ui.notify(formatSessionList(await listSessions(), ctx.sessionManager.getSessionFile()), 'info');
         return;
       }
       if (trimmed.startsWith('apply ')) {
-        const id = trimmed.slice('apply '.length).trim();
-        const session = pendingSwitches.get(id);
-        pendingSwitches.delete(id);
+        const token = trimmed.slice('apply '.length).trim();
+        const session = sessionBridge.take(token);
         if (!session) {
           ctx.ui.notify('待切换的会话请求已失效', 'warning');
           return;
@@ -313,13 +348,13 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
             },
           });
         } catch (error) {
-          ctx.ui.notify(`切换会话失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+          ctx.ui.notify(`切换会话失败：${errorMessage(error)}`, 'error');
         }
         return;
       }
       if (trimmed.startsWith('switch ')) {
         const query = trimmed.slice('switch '.length).trim();
-        const session = resolveSession(query, listSessions());
+        const session = await resolveSession(query, await listSessions());
         if (!session) {
           ctx.ui.notify(`找不到会话：${query}`, 'warning');
           return;
@@ -337,15 +372,32 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
 
   pi.on('session_start', async (_event, ctx) => {
     activeCtx = ctx;
+    disposed = false;
     busy = false;
     lastAssistantText = undefined;
+    pendingInjectionText = undefined;
+    activeRunIsChannel = false;
+    sessionBridge.clear();
+    channelGeneration += 1;
     if (ctx.mode === 'tui' && loadCredentials(stateDir)) {
       await startChannel(ctx);
     }
   });
 
   pi.on('session_shutdown', async () => {
+    disposed = true;
+    sessionBridge.clear();
+    pendingInjectionText = undefined;
+    activeRunIsChannel = false;
     await stopChannel();
+    await fileLog?.flush().catch(() => {});
+  });
+
+  pi.on('before_agent_start', async (event) => {
+    lastAssistantText = undefined;
+    const isChannelRun = event.messageType === 'user' && pendingInjectionText !== undefined && event.prompt === pendingInjectionText;
+    if (isChannelRun) pendingInjectionText = undefined;
+    activeRunIsChannel = isChannelRun;
   });
 
   pi.on('agent_start', async () => {
@@ -362,13 +414,13 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     busy = false;
     const text = lastAssistantText;
     lastAssistantText = undefined;
-    await channel?.onAgentSettled(text);
-    if (pendingSwitchId) {
-      const id = pendingSwitchId;
-      pendingSwitchId = undefined;
-      if (pendingSwitches.has(id)) {
-        pi.sendUserMessage(`/wechat-session apply ${id}`, { expandPromptTemplates: true });
-      }
+    const wasChannelRun = activeRunIsChannel;
+    activeRunIsChannel = false;
+    if (wasChannelRun) await channel?.onAgentSettled(text);
+    else channel?.onHostIdle();
+    const token = sessionBridge.pendingToken;
+    if (token) {
+      pi.sendUserMessage(`/wechat-session apply ${token}`, { expandPromptTemplates: true });
     }
   });
 }

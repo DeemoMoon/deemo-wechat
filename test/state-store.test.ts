@@ -38,3 +38,19 @@ test('a corrupt state file fails with a clear message', () => {
   writeFileSync(join(dir, 'state.json'), '{ not json');
   assert.throws(() => loadState(dir), /状态文件损坏/);
 });
+
+test('BotStateStore prunes other owners and coalesces persistence on flush', async () => {
+  const { BotStateStore, loadState } = await import('../src/state/state-store.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const store = new BotStateStore(dir, { flushDelayMs: 1 });
+  store.recordContextToken('intruder@im.wechat', 'ctx-x', new Date('2026-01-01T00:00:00Z'));
+  store.recordContextToken('owner@im.wechat', 'ctx-owner', new Date('2026-01-02T00:00:00Z'));
+  store.setCommittedCursor('cur-9');
+  store.rememberProcessed('fp-1');
+  await store.flush();
+  const persisted = loadState(dir);
+  assert.equal(persisted.cursor, 'cur-9');
+  assert.deepEqual(Object.keys(persisted.context_tokens ?? {}), ['owner@im.wechat']);
+  assert.equal(persisted.context_tokens?.['owner@im.wechat']?.context_token, 'ctx-owner');
+  assert.deepEqual(persisted.processed_fingerprints, ['fp-1']);
+});

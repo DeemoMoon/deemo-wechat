@@ -1,4 +1,4 @@
-import { readPrivateJson, writePrivateJson } from './private-json.ts';
+import { readPrivateJson, writePrivateJson, writePrivateJsonAsync } from './private-json.ts';
 
 export interface ContextTokenRecord {
   context_token: string;
@@ -10,6 +10,8 @@ export interface BotState {
   processed_fingerprints: string[];
   context_tokens?: Record<string, ContextTokenRecord>;
 }
+
+export const MAX_PROCESSED_FINGERPRINTS = 200;
 
 function loadContextTokens(raw: unknown): Record<string, ContextTokenRecord> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -59,4 +61,107 @@ export function withContextToken(
       [ownerUserId]: { context_token: contextToken, updated_at: at.toISOString() },
     },
   };
+}
+
+export interface BotStateStoreOptions {
+  flushDelayMs?: number;
+  maxFingerprints?: number;
+  onError?: (error: unknown) => void;
+}
+
+/** Owns BotState schema, bounded collections, and coalesced async persistence. */
+export class BotStateStore {
+  private state: BotState;
+  private dirty = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private chain: Promise<void> = Promise.resolve();
+  private readonly dir: string;
+  private readonly options: BotStateStoreOptions;
+  private readonly flushDelayMs: number;
+  private readonly maxFingerprints: number;
+
+  constructor(dir: string, options: BotStateStoreOptions = {}) {
+    this.dir = dir;
+    this.options = options;
+    this.state = loadState(dir);
+    this.flushDelayMs = options.flushDelayMs ?? 25;
+    this.maxFingerprints = options.maxFingerprints ?? MAX_PROCESSED_FINGERPRINTS;
+  }
+
+  get cursor(): string {
+    return this.state.cursor;
+  }
+
+  get fingerprints(): readonly string[] {
+    return this.state.processed_fingerprints;
+  }
+
+  get contextTokens(): Readonly<Record<string, ContextTokenRecord> | undefined> {
+    return this.state.context_tokens;
+  }
+
+  isProcessed(fingerprint: string): boolean {
+    return this.state.processed_fingerprints.includes(fingerprint);
+  }
+
+  rememberProcessed(fingerprint: string): void {
+    if (this.state.processed_fingerprints.includes(fingerprint)) return;
+    this.state.processed_fingerprints.push(fingerprint);
+    if (this.state.processed_fingerprints.length > this.maxFingerprints) {
+      this.state.processed_fingerprints = this.state.processed_fingerprints.slice(-this.maxFingerprints);
+    }
+    this.touch();
+  }
+
+  setCommittedCursor(cursor: string): void {
+    if (this.state.cursor === cursor) return;
+    this.state.cursor = cursor;
+    this.touch();
+  }
+
+  /** Stores only the current Owner's token, pruning tokens from other users. */
+  recordContextToken(ownerUserId: string, contextToken: string, at: Date): void {
+    this.state.context_tokens = {
+      [ownerUserId]: { context_token: contextToken, updated_at: at.toISOString() },
+    };
+    this.touch();
+  }
+
+  private touch(): void {
+    this.dirty = true;
+    if (this.timer) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.flush().catch((error) => this.options.onError?.(error));
+    }, this.flushDelayMs);
+    this.timer.unref?.();
+  }
+
+  async flush(): Promise<void> {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    const run = this.chain.then(async () => {
+      if (!this.dirty) return;
+      this.dirty = false;
+      const snapshot: BotState = {
+        cursor: this.state.cursor,
+        processed_fingerprints: [...this.state.processed_fingerprints],
+        ...(this.state.context_tokens ? { context_tokens: { ...this.state.context_tokens } } : {}),
+      };
+      try {
+        await writePrivateJsonAsync(this.dir, 'state.json', snapshot);
+      } catch (error) {
+        this.dirty = true;
+        throw error;
+      }
+    });
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  async close(): Promise<void> {
+    await this.flush();
+  }
 }
