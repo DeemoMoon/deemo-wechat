@@ -3,7 +3,6 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { createWechatSendTool } from '../bridge/push-tool.ts';
-import { pushText } from '../bridge/push.ts';
 import { login } from '../ilink/login.ts';
 import { createFileLogger, type FileLogger } from '../log.ts';
 import { defaultStateDir, loadCredentials } from '../state/token-store.ts';
@@ -198,22 +197,6 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
     },
   });
 
-  pi.registerCommand('wechat-send', {
-    description: '通过微信 Push 一条文本给 Owner（需在 24h Context Token 窗口内）',
-    handler: async (args, ctx) => {
-      const text = args.trim();
-      if (!text) {
-        ctx.ui.notify('用法：/wechat-send 文本内容', 'warning');
-        return;
-      }
-      try {
-        const result = await pushText({ stateDir, text, log });
-        ctx.ui.notify(`Push 已发送（${result.chunks} 段）`, 'info');
-      } catch (error) {
-        ctx.ui.notify(`Push 失败：${error instanceof Error ? error.message : String(error)}`, 'error');
-      }
-    },
-  });
 
   pi.registerTool(createWechatSendTool({ stateDir, log }));
 

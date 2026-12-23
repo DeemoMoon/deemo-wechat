@@ -22,11 +22,13 @@ pi -e ./src/extension/index.ts
 | `/wechat-login` | 扫码登录（已有凭证则直接绑定）；把当前 Pi 进程接到 Bot |
 | `/wechat-logout` | 断开通道并删除本机凭证 |
 | `/wechat-status` | 查看连接状态、Owner、状态目录、日志路径 |
-| `/wechat-send <文本>` | 通过微信 Push 一条消息（24h Context Token 窗口内） |
+
 
 `/wechat-login` 会在 TUI 里弹出二维码浮层；确认后自动开始长轮询。已登录状态下启动 Pi（`tui` 模式）会自动连接，无需每次输入命令。
 
 ## 行为
+
+- 模型侧另有内置工具 `wechat_send(text)`（不出现在 `/` 命令列表），用于主动 Push；人工/脚本推送用 `pnpm ilink:push "文本"`。
 
 - 只有一个 Pi 进程能持有同一个 Bot（状态目录里的单实例锁）；第二个进程启动会提示占用。
 - 微信消息以用户消息进入当前会话（`deliverAs: "followUp"`）；Pi 忙时排队。
