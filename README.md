@@ -22,6 +22,7 @@ pi install git:github.com:DeemoMoon/deemo-wechat@release
 - `/wechat-session`：会话管理（`list` / `switch <id|名称|路径>`）
 - 模型内置工具（不在 `/` 命令列表）：`wechat_send`、`list_sessions`、`create_session`、`switch_session`
 - 微信收到的文本会进入当前 Pi 会话；收到后立刻发 typing 与 Ack「收到，处理中，请稍等一会...」，完成后按约 2000 字切块回复
+- 会话创建/切换完成后若微信通道在线，会由程序直接向微信发送固定反馈（不依赖 LLM）
 - 会话到期前 4 小时（本地 09:00–18:00 内）会发到期提醒；提醒后的第一条回复仅用于续期（程序消费、不转发 Pi），并固定回复「已成功延长会话时间」
 
 状态目录：`~/.pi/agent/wechat-ilink/`（`WECHAT_ILINK_STATE_DIR` 可覆盖）；日志：`~/.pi/agent/wechat-ilink/wechat-ilink.log`（`WECHAT_ILINK_LOG_FILE` 可覆盖）。

@@ -122,6 +122,13 @@ export async function listSessions(
   return sessions;
 }
 
+export type SessionChangeReason = 'new' | 'resume' | 'fork';
+
+export function formatSessionChangePush(reason: SessionChangeReason, label: string, cwd: string): string {
+  const action = reason === 'new' ? '已创建并切换到会话' : reason === 'fork' ? '已创建分支会话' : '已切换到会话';
+  return `${action}：${label}（工作目录：${cwd}）`;
+}
+
 export function formatSessionList(sessions: SessionInfo[], currentPath?: string): string {
   if (sessions.length === 0) return '没有可用会话';
   return sessions
