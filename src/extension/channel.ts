@@ -64,7 +64,7 @@ function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   return Boolean(signal?.aborted) && (error instanceof Error || error === undefined);
 }
 
-interface PendingReply {
+interface PendingOutbound {
   item: LedgerItem;
   chunks: string[];
   index: number;
@@ -89,7 +89,7 @@ export class WechatChannel {
   private store?: BotStateStore;
   private ledger?: InboundLedger;
   private current?: LedgerItem;
-  private pendingReply?: PendingReply;
+  private pendingOutbound?: PendingOutbound;
   private currentTypingTicket?: string;
   private pumping = false;
   private active = false;
@@ -145,7 +145,7 @@ export class WechatChannel {
     this.stopController.abort();
     this.clearTimers();
     this.current = undefined;
-    this.pendingReply = undefined;
+    this.pendingOutbound = undefined;
     this.ledger?.clear();
     await Promise.allSettled([this.loopPromise, this.pumpPromise, this.reminderTask, this.typingTask]);
     try {
@@ -230,7 +230,7 @@ export class WechatChannel {
 
   private async maybeSendReminder(): Promise<void> {
     if (this.stopController.signal.aborted || !this.store) return;
-    if (this.current || this.pendingReply || this.pumping || this.options.host.isBusy()) return;
+    if (this.current || this.pendingOutbound || this.pumping || this.options.host.isBusy()) return;
     if (this.ledger && this.ledger.queueLength > 0) return;
     const owner = this.config.owner_user_id;
     if (!owner) return;
@@ -251,7 +251,7 @@ export class WechatChannel {
         { signal: this.stopController.signal },
       );
       if (this.stopController.signal.aborted) return;
-      if (this.current || this.pendingReply || this.pumping || (this.ledger?.queueLength ?? 0) > 0 || this.options.host.isBusy()) {
+      if (this.current || this.pendingOutbound || this.pumping || (this.ledger?.queueLength ?? 0) > 0 || this.options.host.isBusy()) {
         this.log(`到期提醒已发送但期间有新 Inbound/任务，忽略标记：to=${owner}`);
         return;
       }
@@ -278,7 +278,7 @@ export class WechatChannel {
     this.clearTimers();
     this.ledger?.clear();
     this.current = undefined;
-    this.pendingReply = undefined;
+    this.pendingOutbound = undefined;
     this.currentTypingTicket = undefined;
     this.log(`微信通道异常：${errorMessage(error)}`);
     this.stopController.abort();
@@ -359,7 +359,7 @@ export class WechatChannel {
         this.schedulePump();
       } else {
         ledger.accept([], updates.cursor);
-        if (!this.current && !this.pendingReply && !this.pumping) ledger.advanceIdleCursor();
+        if (!this.current && !this.pendingOutbound && !this.pumping) ledger.advanceIdleCursor();
         void this.flushAfterIdle();
         emptyStreak = Math.min(emptyStreak + 1, 10);
         const backoff = Math.min(MAX_EMPTY_POLL_BACKOFF_MS, pollIntervalMs * 2 ** emptyStreak);
@@ -397,8 +397,8 @@ export class WechatChannel {
         const ledger = this.ledger!;
         const store = this.store!;
 
-        if (this.pendingReply) {
-          const pending = this.pendingReply;
+        if (this.pendingOutbound) {
+          const pending = this.pendingOutbound;
           const wait = pending.retryAt - Date.now();
           if (wait > 0) {
             this.schedulePump(wait);
@@ -429,7 +429,7 @@ export class WechatChannel {
             return;
           }
           const item = pending.item;
-          this.pendingReply = undefined;
+          this.pendingOutbound = undefined;
           ledger.complete(item);
           await this.flushStore();
           this.detail = '已连接，等待新消息';
@@ -498,7 +498,7 @@ export class WechatChannel {
                 return;
               }
               const retryDelay = this.options.retryDelayMs ?? DEFAULT_RETRY_BASE_MS;
-              this.pendingReply = {
+              this.pendingOutbound = {
                 item,
                 chunks: [REFRESH_CONFIRM_TEXT],
                 index: 0,
@@ -536,8 +536,8 @@ export class WechatChannel {
         this.pumping = false;
       }
       if (!this.current && !this.stopController.signal.aborted) {
-        if (this.pendingReply) {
-          this.schedulePump(Math.max(1, this.pendingReply.retryAt - Date.now()));
+        if (this.pendingOutbound) {
+          this.schedulePump(Math.max(1, this.pendingOutbound.retryAt - Date.now()));
         } else if (this.ledger?.queueLength) {
           this.schedulePump();
         }
@@ -690,7 +690,7 @@ export class WechatChannel {
         `发送 Outbound 失败：to=${item.message.fromUserId}，chunk=${index + 1}/${chunks.length}，${errorMessage(error)}`,
       );
       const retryDelay = this.options.retryDelayMs ?? DEFAULT_RETRY_BASE_MS;
-      this.pendingReply = { item, chunks, index, attempt: 1, retryAt: Date.now() + retryDelay };
+      this.pendingOutbound = { item, chunks, index, attempt: 1, retryAt: Date.now() + retryDelay };
       this.detail = '已连接，等待重试发送';
       this.emitStatus();
       this.schedulePump(retryDelay);

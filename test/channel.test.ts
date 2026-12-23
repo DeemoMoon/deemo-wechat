@@ -273,7 +273,7 @@ test('Push immediately after an Inbound sees the fresh Context Token', async () 
 });
 
 
-test('expiry reminder is sent once, refresh reply is consumed, confirmed, and not forwarded to Pi', async () => {
+test('expiry reminder is sent once, refresh Inbound is consumed, confirmed, and not forwarded to Pi', async () => {
   const localNow = new Date(2026, 5, 15, 10, 0, 0).getTime();
   const updatedAt = new Date(localNow - 20 * 60 * 60 * 1000).toISOString();
   const fake = await startFakeIlink({ updates: [] });
@@ -309,7 +309,7 @@ test('expiry reminder is sent once, refresh reply is consumed, confirmed, and no
     await waitFor(() => sentMessages(fake).some((m) => m.item_list[0].text_item?.text === '已成功延长会话时间'));
     const confirm = sentMessages(fake).find((m) => m.item_list[0].text_item?.text === '已成功延长会话时间');
     assert.equal(confirm?.context_token, 'ctx-new');
-    assert.equal(host.injected.length, 0, 'refresh reply must not be forwarded to Pi');
+    assert.equal(host.injected.length, 0, 'refresh Inbound must not be forwarded to Pi');
 
     fake.pushUpdate({ msgs: [textMessage('owner@im.wechat', 'hello', 'ctx-3')] });
     await waitFor(() => host.injected.length === 1);
