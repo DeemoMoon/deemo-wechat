@@ -19,7 +19,7 @@ try {
     botToken: credentials.botToken,
     stateDir,
     signal: controller.signal,
-    createAgent: (cwd, sessionDir) => createPiAgent({ cwd, sessionDir }),
+    createAgent: (cwd, sessionDir, options) => createPiAgent({ cwd, sessionDir, ...(options ?? {}) }),
     log: (message) => console.error(message),
   });
 } catch (error) {

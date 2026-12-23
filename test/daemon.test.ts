@@ -121,7 +121,7 @@ async function startDaemonForTest(
     botToken: 'tok-test',
     stateDir,
     signal: controller.signal,
-    createAgent: (cwd, sessionDir) =>
+    createAgent: (cwd, sessionDir, options) =>
       createPiAgent({
         cwd,
         sessionDir,
@@ -129,6 +129,7 @@ async function startDaemonForTest(
         authPath: join(stateDir, 'auth.json'),
         model: { provider: 'stub', id: 'stub-model' },
         minimalResources: true,
+        ...(options ?? {}),
       }),
     ...extra,
   });
@@ -728,6 +729,69 @@ test('daemon uses configured cwd from config.json', async () => {
     await daemon;
 
     assert.equal(receivedCwd, '/tmp/configured-cwd');
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon persists the Owner latest Context Token and timestamp with Cursor and fingerprints', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [
+      {
+        msgs: [textMessage('owner@im.wechat', 'hello', 'ctx-persist', { message_id: 'm-persist', timestamp: 1 })],
+        cursor: 'cur-persist',
+      },
+    ],
+  });
+  const fakeModel = await startFakeModel('reply-persist');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const before = Date.now();
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+
+  try {
+    await waitFor(() => replyTexts(fakeIlink).includes('reply-persist'));
+    await waitFor(() => loadState(stateDir).cursor === 'cur-persist');
+    controller.abort();
+    await daemon;
+
+    const state = loadState(stateDir);
+    assert.equal(state.cursor, 'cur-persist');
+    assert.ok(state.processed_fingerprints.length > 0);
+    const record = state.context_tokens?.['owner@im.wechat'];
+    assert.equal(record?.context_token, 'ctx-persist');
+    const timestamp = Date.parse(record?.updated_at ?? '');
+    assert.ok(Number.isFinite(timestamp));
+    assert.ok(timestamp >= before && timestamp <= Date.now());
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon registers the wechat_send custom tool in each Owner Pi Session', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [{ msgs: [textMessage('owner@im.wechat', 'hi', 'ctx-tool')], cursor: 'cur-1' }],
+  });
+  const fakeModel = await startFakeModel('unused');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  let capturedTools: Array<{ name: string }> | undefined;
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir, {
+    createAgent: async (_cwd, _sessionDir, options) => {
+      capturedTools = options?.customTools;
+      return { prompt: async () => 'ok', dispose: () => {} };
+    },
+  });
+
+  try {
+    await waitFor(() => capturedTools !== undefined);
+    assert.ok(capturedTools?.some((tool) => tool.name === 'wechat_send'));
+    controller.abort();
+    await daemon;
   } finally {
     controller.abort();
     await daemon.catch(() => {});

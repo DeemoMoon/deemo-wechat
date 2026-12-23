@@ -6,6 +6,7 @@ import {
   SessionManager,
   SettingsManager,
   type ResourceLoader,
+  type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import type { AgentHandle } from './agent.ts';
 
@@ -16,6 +17,7 @@ export interface PiAgentOptions {
   authPath?: string;
   model?: { provider: string; id: string };
   minimalResources?: boolean;
+  customTools?: ToolDefinition<any, any>[];
 }
 
 function minimalResourceLoader(): ResourceLoader {
@@ -72,6 +74,7 @@ export async function createPiAgent(options: PiAgentOptions): Promise<AgentHandl
     sessionManager,
     ...(settingsManager ? { settingsManager } : {}),
     ...(resourceLoader ? { resourceLoader } : {}),
+    ...(options.customTools ? { customTools: options.customTools } : {}),
   });
 
   return {

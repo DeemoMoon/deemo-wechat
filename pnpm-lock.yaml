@@ -14,6 +14,9 @@ importers:
       qrcode-terminal:
         specifier: ^0.12.0
         version: 0.12.0
+      typebox:
+        specifier: ^1.3.27
+        version: 1.3.27
     devDependencies:
       '@types/node':
         specifier: ^26.6.12

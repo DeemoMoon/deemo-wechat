@@ -12,10 +12,11 @@ import {
 import type { AgentHandle, CreateAgent } from './agent.ts';
 import { chunkText } from './chunk.ts';
 import { messageFingerprint, rememberFingerprint } from './dedup.ts';
+import { createWechatSendTool } from './push-tool.ts';
 import { loadConfig, resolveCwd, saveConfig, type BotConfig } from '../state/config-store.ts';
 import { ownerSessionDir } from '../state/session-store.ts';
 import { acquireLock, releaseLock } from '../state/lock.ts';
-import { loadState, saveState } from '../state/state-store.ts';
+import { loadState, saveState, withContextToken } from '../state/state-store.ts';
 
 export interface DaemonOptions {
   baseUrl: string;
@@ -64,6 +65,7 @@ interface MessageContext {
   stateDir: string;
   config: BotConfig;
   getAgent: (ownerUserId: string) => Promise<AgentHandle>;
+  recordContextToken: (ownerUserId: string, contextToken: string) => void;
   typingTicket?: string;
   log: (message: string) => void;
 }
@@ -92,6 +94,7 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
     return;
   }
   const contextToken = msg.contextToken;
+  ctx.recordContextToken(msg.fromUserId, contextToken);
   const outbound = async (text: string) => {
     await sendMessage(ctx.baseUrl, ctx.botToken, { toUserId: msg.fromUserId, text, contextToken });
     ctx.log(`发出 Outbound：to=${msg.fromUserId}，长度=${text.length}`);
@@ -167,18 +170,40 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     const config = loadConfig(stateDir);
     const storedState = loadState(stateDir);
     let processedFingerprints = storedState.processed_fingerprints;
+    let contextTokens = storedState.context_tokens;
     let safeCursor = storedState.cursor;
     let polledCursor = storedState.cursor;
 
     const persistState = () => {
-      saveState(stateDir, { cursor: safeCursor, processed_fingerprints: processedFingerprints });
+      saveState(stateDir, {
+        cursor: safeCursor,
+        processed_fingerprints: processedFingerprints,
+        ...(contextTokens ? { context_tokens: contextTokens } : {}),
+      });
+    };
+
+    const recordContextToken = (ownerUserId: string, contextToken: string) => {
+      const updated = withContextToken(
+        {
+          cursor: safeCursor,
+          processed_fingerprints: processedFingerprints,
+          ...(contextTokens ? { context_tokens: contextTokens } : {}),
+        },
+        ownerUserId,
+        contextToken,
+      );
+      contextTokens = updated.context_tokens;
+      persistState();
     };
 
     const cwd = resolveCwd(config);
+    const wechatSendTool = createWechatSendTool({ stateDir, log });
     const getAgent = async (ownerUserId: string): Promise<AgentHandle> => {
       const existing = agents.get(ownerUserId);
       if (existing) return existing;
-      const created = await createAgent(cwd, ownerSessionDir(stateDir, ownerUserId));
+      const created = await createAgent(cwd, ownerSessionDir(stateDir, ownerUserId), {
+        customTools: [wechatSendTool],
+      });
       agents.set(ownerUserId, created);
       return created;
     };
@@ -188,7 +213,16 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     } catch (error) {
       log(`获取 typing ticket 失败：${errorMessage(error)}`);
     }
-    const context: MessageContext = { baseUrl, botToken, stateDir, config, getAgent, typingTicket, log };
+    const context: MessageContext = {
+      baseUrl,
+      botToken,
+      stateDir,
+      config,
+      getAgent,
+      recordContextToken,
+      typingTicket,
+      log,
+    };
 
     const queue: QueuedInbound[] = [];
     let waiter: ((item: QueuedInbound | undefined) => void) | undefined;
