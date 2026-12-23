@@ -24,7 +24,7 @@ function runLogin(baseUrl: string, stateDir: string): Promise<{ code: number | n
   });
 }
 
-test('pnpm login CLI renders the QR and saves credentials', async () => {
+test('pnpm run login CLI renders the QR and saves credentials', async () => {
   const fake = await startFakeIlink({ statuses: [{ status: 'confirmed', bot_token: 'tok-cli', baseurl: 'https://bot.example.test' }] });
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
 
@@ -39,7 +39,7 @@ test('pnpm login CLI renders the QR and saves credentials', async () => {
   }
 });
 
-test('pnpm login CLI exits non-zero with a clear message when the QR expires', async () => {
+test('pnpm run login CLI exits non-zero with a clear message when the QR expires', async () => {
   const fake = await startFakeIlink({ statuses: [{ status: 'expired' }] });
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
 

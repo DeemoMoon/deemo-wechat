@@ -139,7 +139,7 @@ test('pnpm push CLI exits non-zero with a re-login hint when credentials are mis
   try {
     const result = await runPush(stateDir, ['hello']);
     assert.notEqual(result.code, 0);
-    assert.match(result.stderr, /pnpm login/);
+    assert.match(result.stderr, /pnpm run login/);
   } finally {
     // no fake server needed
   }

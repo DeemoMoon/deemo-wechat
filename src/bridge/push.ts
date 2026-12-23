@@ -86,7 +86,7 @@ export interface PushResult {
 export async function pushText(options: PushOptions): Promise<PushResult> {
   const credentials = options.credentials ?? loadCredentials(options.stateDir);
   if (!credentials) {
-    throw new PushError('尚未登录：请先运行 pnpm login');
+    throw new PushError('尚未登录：请先运行 pnpm run login');
   }
   if (options.text.length === 0) {
     throw new PushError('Push 文本不能为空');

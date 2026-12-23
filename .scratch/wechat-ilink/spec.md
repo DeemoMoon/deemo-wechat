@@ -10,7 +10,7 @@ Status: ready-for-agent
 
 一个基于 Pi SDK 的独立守护进程（Node/TS），配套扫码登录 CLI 与主动推送 CLI：
 
-- `pnpm login` 扫码登录一次，把 Bot 凭证存到 Pi 目录下的专用状态目录；
+- `pnpm run login` 扫码登录一次，把 Bot 凭证存到 Pi 目录下的专用状态目录；
 - `pnpm start` 常驻：长轮询 iLink 收取 Inbound，交给每个 Owner 独立的持久 Pi Session 处理，把最终回答作为 Outbound 发回微信；处理期间显示 typing 与短 Ack，忙时排队；
 - `pnpm push` 与 Pi 会话内的 `wechat_send` 工具提供 Push 能力，遵守 Context Token 24 小时窗口，超窗明确报错；
 - 所有状态（凭证、Cursor、Context Token、去重记录、Session、单实例锁）落盘，重启不丢消息、不重复回复。

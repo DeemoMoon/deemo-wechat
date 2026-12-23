@@ -5,7 +5,7 @@ import { defaultStateDir, loadCredentials } from '../state/token-store.ts';
 const stateDir = defaultStateDir();
 const credentials = loadCredentials(stateDir);
 if (!credentials) {
-  console.error('尚未登录：请先运行 pnpm login');
+  console.error('尚未登录：请先运行 pnpm run login');
   process.exit(1);
 }
 
