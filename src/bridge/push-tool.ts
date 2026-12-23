@@ -35,6 +35,7 @@ export function createWechatSendTool(
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        options.log?.(`发出 Push 失败：${message}`);
         return {
           content: [{ type: 'text', text: `微信发送失败：${message}` }],
           details: { error: message },

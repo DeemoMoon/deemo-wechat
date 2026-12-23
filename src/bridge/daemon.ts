@@ -65,7 +65,7 @@ interface MessageContext {
   stateDir: string;
   config: BotConfig;
   getAgent: (ownerUserId: string) => Promise<AgentHandle>;
-  recordContextToken: (ownerUserId: string, contextToken: string) => void;
+  recordContextToken: (ownerUserId: string, contextToken: string, at: Date) => void;
   typingTicket?: string;
   log: (message: string) => void;
 }
@@ -94,7 +94,6 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
     return;
   }
   const contextToken = msg.contextToken;
-  ctx.recordContextToken(msg.fromUserId, contextToken);
   const outbound = async (text: string) => {
     await sendMessage(ctx.baseUrl, ctx.botToken, { toUserId: msg.fromUserId, text, contextToken });
     ctx.log(`发出 Outbound：to=${msg.fromUserId}，长度=${text.length}`);
@@ -182,7 +181,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
       });
     };
 
-    const recordContextToken = (ownerUserId: string, contextToken: string) => {
+    const recordContextToken = (ownerUserId: string, contextToken: string, at: Date) => {
       const updated = withContextToken(
         {
           cursor: safeCursor,
@@ -191,6 +190,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
         },
         ownerUserId,
         contextToken,
+        at,
       );
       contextTokens = updated.context_tokens;
       persistState();
@@ -283,7 +283,11 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
         polledCursor = newCursor;
         if (updates.msgs.length > 0) {
           const lastIndex = updates.msgs.length - 1;
+          const receivedAt = new Date();
           updates.msgs.forEach((message, index) => {
+            if (message.messageType === MESSAGE_TYPE_USER && message.contextToken) {
+              recordContextToken(message.fromUserId, message.contextToken, receivedAt);
+            }
             enqueue({
               message,
               fingerprint: messageFingerprint(message),
