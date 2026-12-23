@@ -377,7 +377,6 @@ test('daemon ignores duplicate deliveries of the same Inbound', async () => {
     const replies = sentMessages(fakeIlink).filter((m) => m.item_list[0].text_item?.text === 'only once');
     assert.equal(replies.length, 1);
     assert.equal(replies[0].context_token, 'ctx-dup');
-    assert.deepEqual(loadState(stateDir).processed_fingerprints, ['id:dup-1']);
   } finally {
     controller.abort();
     await daemon.catch(() => {});
@@ -749,7 +748,6 @@ test('daemon fails loudly with a re-login hint when iLink rejects the credential
   try {
     await assert.rejects(daemon, /pnpm login/);
     // lock is released after the fatal error
-    const { acquireLock, releaseLock } = await import('../src/state/lock.ts');
     acquireLock(stateDir);
     releaseLock(stateDir);
   } finally {

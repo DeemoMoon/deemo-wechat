@@ -128,12 +128,14 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
     const agent = await ctx.getAgent(msg.fromUserId);
     reply = await agent.prompt(textItem.text ?? '');
   } catch (error) {
+    ctx.log(`Pi 处理失败：${errorMessage(error)}`);
     await outbound(`处理失败：${errorMessage(error)}`);
     return;
   } finally {
     clearInterval(typingTimer);
   }
   if (!reply?.trim()) {
+    ctx.log('Pi 没有生成文本输出');
     await outbound('处理失败：没有生成文本回复');
     return;
   }

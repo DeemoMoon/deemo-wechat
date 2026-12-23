@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import {
   createAgentSession,
   createExtensionRuntime,
@@ -44,11 +44,9 @@ function assistantText(message: { role?: string; content?: unknown }): string | 
 }
 
 export async function createPiAgent(options: PiAgentOptions): Promise<AgentHandle> {
-  const modelRuntime = await ModelRuntime.create({
-    modelsPath: options.modelsPath,
-    authPath: options.authPath,
-    refreshOnCreate: false,
-  });
+  const modelRuntime = options.modelsPath || options.authPath
+    ? await ModelRuntime.create({ modelsPath: options.modelsPath, authPath: options.authPath, refreshOnCreate: false })
+    : await ModelRuntime.create();
 
   const model = options.model
     ? modelRuntime.getModel(options.model.provider, options.model.id)
@@ -57,6 +55,7 @@ export async function createPiAgent(options: PiAgentOptions): Promise<AgentHandl
 
   if (options.sessionDir) {
     mkdirSync(options.sessionDir, { recursive: true, mode: 0o700 });
+    chmodSync(options.sessionDir, 0o700);
   }
   const sessionManager = options.sessionDir
     ? SessionManager.continueRecent(options.cwd, options.sessionDir)
@@ -77,15 +76,18 @@ export async function createPiAgent(options: PiAgentOptions): Promise<AgentHandl
 
   return {
     async prompt(text: string): Promise<string | undefined> {
-      const before = session.messages.length;
-      await session.prompt(text);
-      const fresh = session.messages.slice(before);
-      for (let index = fresh.length - 1; index >= 0; index -= 1) {
-        const message = fresh[index] as { role?: string; content?: unknown };
-        if (message.role !== 'assistant') continue;
-        return assistantText(message);
+      let finalText: string | undefined;
+      const unsubscribe = session.subscribe((event: any) => {
+        if (event?.type === 'message_end' && event.message?.role === 'assistant') {
+          finalText = assistantText(event.message);
+        }
+      });
+      try {
+        await session.prompt(text);
+      } finally {
+        unsubscribe();
       }
-      return undefined;
+      return finalText;
     },
     async dispose(): Promise<void> {
       const manager = sessionManager as unknown as {

@@ -80,7 +80,7 @@ Status: ready-for-agent
 ## Out of Scope
 
 - Media messages (image, voice, file, video) and CDN AES-128-ECB handling.
-- Group chats, multiple Owners, multi-user isolation.
+- Group chats; multiple Owners beyond per-Owner Session isolation.
 - Push outside the 24-hour Context Token window (e.g. alternative notification channels).
 - Streaming or editing messages (iLink only sends complete messages).
 - Markdown cleanup/transformation.
