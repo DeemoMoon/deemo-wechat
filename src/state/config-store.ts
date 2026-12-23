@@ -5,6 +5,13 @@ export interface BotConfig {
   cwd?: string;
 }
 
+export const DEFAULT_CWD = '/home/sunqiulei';
+
+export function resolveCwd(config: BotConfig): string {
+  const cwd = typeof config.cwd === 'string' ? config.cwd.trim() : '';
+  return cwd || DEFAULT_CWD;
+}
+
 export function loadConfig(dir: string): BotConfig {
   return readPrivateJson<BotConfig>(dir, 'config.json') ?? {};
 }

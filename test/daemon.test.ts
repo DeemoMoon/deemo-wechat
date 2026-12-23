@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFakeIlink, type FakeIlink } from './fake-ilink.ts';
 import { startFakeModel, type FakeModel } from './fake-model.ts';
 import { runDaemon, type DaemonOptions } from '../src/bridge/daemon.ts';
 import { createPiAgent } from '../src/bridge/pi-agent.ts';
-import { loadConfig } from '../src/state/config-store.ts';
+import { loadConfig, saveConfig } from '../src/state/config-store.ts';
 import { acquireLock, releaseLock } from '../src/state/lock.ts';
 import { loadState } from '../src/state/state-store.ts';
 
@@ -75,19 +75,37 @@ function replyTexts(fake: FakeIlink): string[] {
     .filter((text) => text.startsWith('reply-'));
 }
 
+function promptText(message: any): string {
+  if (typeof message?.content === 'string') return message.content;
+  if (Array.isArray(message?.content)) {
+    return message.content
+      .map((block: any) => (typeof block?.text === 'string' ? block.text : ''))
+      .join('');
+  }
+  return '';
+}
+
 function lastUserPrompt(body: any): string {
   const messages = Array.isArray(body?.messages) ? body.messages : [];
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message?.role !== 'user') continue;
-    if (typeof message.content === 'string') return message.content;
-    if (Array.isArray(message.content)) {
-      return message.content
-        .map((block: any) => (typeof block?.text === 'string' ? block.text : ''))
-        .join('');
-    }
+    return promptText(message);
   }
   return '';
+}
+
+function userPrompts(body: any): string[] {
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  return messages.filter((message: any) => message?.role === 'user').map(promptText);
+}
+
+function sessionFiles(stateDir: string, ownerUserId: string): string[] {
+  const dir = join(stateDir, 'sessions', ownerUserId);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith('.jsonl'))
+    .map((name) => join(dir, name));
 }
 
 async function startDaemonForTest(
@@ -103,9 +121,10 @@ async function startDaemonForTest(
     botToken: 'tok-test',
     stateDir,
     signal: controller.signal,
-    createAgent: (cwd) =>
+    createAgent: (cwd, sessionDir) =>
       createPiAgent({
         cwd,
+        sessionDir,
         modelsPath,
         authPath: join(stateDir, 'auth.json'),
         model: { provider: 'stub', id: 'stub-model' },
@@ -480,27 +499,236 @@ test('daemon retries transient getupdates failures with backoff and keeps runnin
 });
 
 test('aborting the daemon disposes the agent and releases the single-instance lock', async () => {
-  const fakeIlink = await startFakeIlink({ updates: [] });
+  const fakeIlink = await startFakeIlink({
+    updates: [{ msgs: [textMessage('owner@im.wechat', 'hi', 'ctx-1')], cursor: 'cur-1' }],
+  });
   const fakeModel = await startFakeModel('unused');
   const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
   let disposed = 0;
+  let created = false;
   const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir, {
-    createAgent: async () => ({
-      prompt: async () => 'unused',
-      dispose: () => {
-        disposed += 1;
-      },
-    }),
+    createAgent: async () => {
+      created = true;
+      return {
+        prompt: async () => 'unused',
+        dispose: () => {
+          disposed += 1;
+        },
+      };
+    },
   });
 
   try {
-    await waitFor(() => fakeIlink.requests.some((r) => r.path === '/ilink/bot/getupdates'));
+    await waitFor(() => created);
+    await waitFor(() => sentMessages(fakeIlink).some((m) => m.item_list[0].text_item?.text === 'unused'));
     controller.abort();
     await daemon;
 
     assert.equal(disposed, 1);
     acquireLock(stateDir);
     releaseLock(stateDir);
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon reuses the Owner persistent Pi Session across restarts and preserves history', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [
+      {
+        msgs: [textMessage('owner@im.wechat', 'first turn', 'ctx-1', { message_id: 'm-1', timestamp: 1 })],
+        cursor: 'cur-1',
+      },
+    ],
+  });
+  const fakeModel = await startFakeModel('reply-1');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const first = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+
+  try {
+    await waitFor(() => replyTexts(fakeIlink).includes('reply-1'));
+    await waitFor(() => loadState(stateDir).cursor === 'cur-1');
+    first.controller.abort();
+    await first.daemon;
+
+    const filesAfterFirst = sessionFiles(stateDir, 'owner@im.wechat');
+    assert.equal(filesAfterFirst.length, 1);
+
+    fakeIlink.pushUpdate({
+      msgs: [textMessage('owner@im.wechat', 'second turn', 'ctx-2', { message_id: 'm-2', timestamp: 2 })],
+      cursor: 'cur-2',
+    });
+    fakeModel.setReply('reply-2');
+    const second = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+    try {
+      await waitFor(() => replyTexts(fakeIlink).includes('reply-2'));
+      second.controller.abort();
+      await second.daemon;
+
+      assert.equal(fakeModel.requests.length, 2);
+      assert.equal(lastUserPrompt(fakeModel.requests[1]), 'second turn');
+      assert.ok(userPrompts(fakeModel.requests[1]).includes('first turn'));
+      assert.deepEqual(sessionFiles(stateDir, 'owner@im.wechat'), filesAfterFirst);
+    } finally {
+      second.controller.abort();
+      await second.daemon.catch(() => {});
+    }
+  } finally {
+    first.controller.abort();
+    await first.daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('different Owners use isolated persistent Pi Sessions', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [
+      {
+        msgs: [textMessage('owner-a@im.wechat', 'message from a', 'ctx-a', { message_id: 'm-a', timestamp: 1 })],
+        cursor: 'cur-a',
+      },
+    ],
+  });
+  const fakeModel = await startFakeModel('reply-a');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  saveConfig(stateDir, { owner_user_id: 'owner-a@im.wechat' });
+  const first = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+
+  try {
+    await waitFor(() => replyTexts(fakeIlink).includes('reply-a'));
+    await waitFor(() => loadState(stateDir).cursor === 'cur-a');
+    first.controller.abort();
+    await first.daemon;
+
+    saveConfig(stateDir, { owner_user_id: 'owner-b@im.wechat' });
+    fakeIlink.pushUpdate({
+      msgs: [textMessage('owner-b@im.wechat', 'message from b', 'ctx-b', { message_id: 'm-b', timestamp: 2 })],
+      cursor: 'cur-b',
+    });
+    fakeModel.setReply('reply-b');
+    const second = await startDaemonForTest(fakeIlink, fakeModel, stateDir);
+    try {
+      await waitFor(() => replyTexts(fakeIlink).includes('reply-b'));
+      second.controller.abort();
+      await second.daemon;
+
+      assert.equal(fakeModel.requests.length, 2);
+      assert.equal(lastUserPrompt(fakeModel.requests[1]), 'message from b');
+      assert.ok(!userPrompts(fakeModel.requests[1]).includes('message from a'));
+      const filesA = sessionFiles(stateDir, 'owner-a@im.wechat');
+      const filesB = sessionFiles(stateDir, 'owner-b@im.wechat');
+      assert.equal(filesA.length, 1);
+      assert.equal(filesB.length, 1);
+      assert.notEqual(filesA[0], filesB[0]);
+    } finally {
+      second.controller.abort();
+      await second.daemon.catch(() => {});
+    }
+  } finally {
+    first.controller.abort();
+    await first.daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('manually configured owner_user_id overrides first-Inbound auto-claim', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [
+      {
+        msgs: [textMessage('intruder@im.wechat', 'ignore me', 'ctx-intruder', { message_id: 'm-i', timestamp: 1 })],
+        cursor: 'cur-1',
+      },
+      {
+        msgs: [textMessage('configured@im.wechat', 'hello owner', 'ctx-owner', { message_id: 'm-o', timestamp: 2 })],
+        cursor: 'cur-2',
+      },
+    ],
+  });
+  const fakeModel = await startFakeModel('ok');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  saveConfig(stateDir, { owner_user_id: 'configured@im.wechat' });
+  const logs: string[] = [];
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir, {
+    log: (message) => logs.push(message),
+  });
+
+  try {
+    await waitFor(() => sentMessages(fakeIlink).some((m) => m.item_list[0].text_item?.text === 'ok'));
+    await waitFor(() => loadState(stateDir).cursor === 'cur-2');
+    controller.abort();
+    await daemon;
+
+    assert.equal(fakeModel.requests.length, 1);
+    assert.equal(lastUserPrompt(fakeModel.requests[0]), 'hello owner');
+    const sent = sentMessages(fakeIlink);
+    assert.ok(sent.every((m) => m.to_user_id === 'configured@im.wechat' && m.context_token === 'ctx-owner'));
+    assert.deepEqual(loadConfig(stateDir), { owner_user_id: 'configured@im.wechat' });
+    assert.ok(logs.some((message) => message.includes('忽略非 Owner 的 Inbound：intruder@im.wechat')));
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon uses /home/sunqiulei as the default Pi cwd when config cwd is unset', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [{ msgs: [textMessage('owner@im.wechat', 'hi', 'ctx-1')], cursor: 'cur-1' }],
+  });
+  const fakeModel = await startFakeModel('unused');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  let receivedCwd: string | undefined;
+  let receivedSessionDir: string | undefined;
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir, {
+    createAgent: async (cwd, sessionDir) => {
+      receivedCwd = cwd;
+      receivedSessionDir = sessionDir;
+      return { prompt: async () => 'ok', dispose: () => {} };
+    },
+  });
+
+  try {
+    await waitFor(() => sentMessages(fakeIlink).some((m) => m.item_list[0].text_item?.text === 'ok'));
+    controller.abort();
+    await daemon;
+
+    assert.equal(receivedCwd, '/home/sunqiulei');
+    assert.equal(receivedSessionDir, join(stateDir, 'sessions', 'owner@im.wechat'));
+  } finally {
+    controller.abort();
+    await daemon.catch(() => {});
+    await fakeIlink.close();
+    await fakeModel.close();
+  }
+});
+
+test('daemon uses configured cwd from config.json', async () => {
+  const fakeIlink = await startFakeIlink({
+    updates: [{ msgs: [textMessage('owner@im.wechat', 'hi', 'ctx-1')], cursor: 'cur-1' }],
+  });
+  const fakeModel = await startFakeModel('unused');
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  saveConfig(stateDir, { owner_user_id: 'owner@im.wechat', cwd: '/tmp/configured-cwd' });
+  let receivedCwd: string | undefined;
+  const { controller, daemon } = await startDaemonForTest(fakeIlink, fakeModel, stateDir, {
+    createAgent: async (cwd) => {
+      receivedCwd = cwd;
+      return { prompt: async () => 'ok', dispose: () => {} };
+    },
+  });
+
+  try {
+    await waitFor(() => sentMessages(fakeIlink).some((m) => m.item_list[0].text_item?.text === 'ok'));
+    controller.abort();
+    await daemon;
+
+    assert.equal(receivedCwd, '/tmp/configured-cwd');
   } finally {
     controller.abort();
     await daemon.catch(() => {});

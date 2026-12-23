@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, saveConfig } from '../src/state/config-store.ts';
+import { loadConfig, resolveCwd, saveConfig } from '../src/state/config-store.ts';
 
 test('config defaults to empty and round-trips with owner-only permissions', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
@@ -19,4 +19,9 @@ test('a corrupt config file fails with a clear message', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
   writeFileSync(join(dir, 'config.json'), '{ not json');
   assert.throws(() => loadConfig(dir), /状态文件损坏/);
+});
+
+test('cwd resolves from config and defaults to /home/sunqiulei', () => {
+  assert.equal(resolveCwd({}), '/home/sunqiulei');
+  assert.equal(resolveCwd({ cwd: '/tmp/work' }), '/tmp/work');
 });

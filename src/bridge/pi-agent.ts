@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs';
 import {
   createAgentSession,
   createExtensionRuntime,
@@ -10,6 +11,7 @@ import type { AgentHandle } from './agent.ts';
 
 export interface PiAgentOptions {
   cwd: string;
+  sessionDir?: string;
   modelsPath?: string;
   authPath?: string;
   model?: { provider: string; id: string };
@@ -48,22 +50,29 @@ export async function createPiAgent(options: PiAgentOptions): Promise<AgentHandl
     refreshOnCreate: false,
   });
 
-  let model = options.model ? modelRuntime.getModel(options.model.provider, options.model.id) : undefined;
-  if (!options.model) {
-    const available = await modelRuntime.getAvailable();
-    model = available[0];
+  const model = options.model
+    ? modelRuntime.getModel(options.model.provider, options.model.id)
+    : undefined;
+  if (options.model && !model) throw new Error('没有可用的 Pi 模型，请检查 Pi 配置');
+
+  if (options.sessionDir) {
+    mkdirSync(options.sessionDir, { recursive: true, mode: 0o700 });
   }
-  if (!model) throw new Error('没有可用的 Pi 模型，请检查 Pi 配置');
+  const sessionManager = options.sessionDir
+    ? SessionManager.continueRecent(options.cwd, options.sessionDir)
+    : SessionManager.inMemory(options.cwd);
+  const settingsManager = options.minimalResources
+    ? SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } })
+    : undefined;
+  const resourceLoader = options.minimalResources ? minimalResourceLoader() : undefined;
 
   const { session } = await createAgentSession({
     cwd: options.cwd,
     modelRuntime,
-    model,
-    sessionManager: SessionManager.inMemory(options.cwd),
-    settingsManager: options.minimalResources
-      ? SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } })
-      : undefined,
-    resourceLoader: options.minimalResources ? minimalResourceLoader() : undefined,
+    ...(model ? { model } : {}),
+    sessionManager,
+    ...(settingsManager ? { settingsManager } : {}),
+    ...(resourceLoader ? { resourceLoader } : {}),
   });
 
   return {
@@ -78,7 +87,13 @@ export async function createPiAgent(options: PiAgentOptions): Promise<AgentHandl
       }
       return undefined;
     },
-    dispose(): void {
+    async dispose(): Promise<void> {
+      const manager = sessionManager as unknown as {
+        flush?: () => void | Promise<void>;
+        flushPending?: () => void | Promise<void>;
+      };
+      if (typeof manager.flush === 'function') await manager.flush.call(sessionManager);
+      else if (typeof manager.flushPending === 'function') await manager.flushPending.call(sessionManager);
       session.dispose();
     },
   };

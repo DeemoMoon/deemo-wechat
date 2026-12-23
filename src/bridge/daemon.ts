@@ -1,4 +1,3 @@
-import { homedir } from 'node:os';
 import {
   ITEM_TYPE_TEXT,
   MESSAGE_TYPE_USER,
@@ -10,10 +9,11 @@ import {
   type InboundMessage,
   type UpdatesResult,
 } from '../ilink/client.ts';
-import type { AgentHandle } from './agent.ts';
+import type { AgentHandle, CreateAgent } from './agent.ts';
 import { chunkText } from './chunk.ts';
 import { messageFingerprint, rememberFingerprint } from './dedup.ts';
-import { loadConfig, saveConfig, type BotConfig } from '../state/config-store.ts';
+import { loadConfig, resolveCwd, saveConfig, type BotConfig } from '../state/config-store.ts';
+import { ownerSessionDir } from '../state/session-store.ts';
 import { acquireLock, releaseLock } from '../state/lock.ts';
 import { loadState, saveState } from '../state/state-store.ts';
 
@@ -21,7 +21,7 @@ export interface DaemonOptions {
   baseUrl: string;
   botToken: string;
   stateDir: string;
-  createAgent: (cwd: string) => Promise<AgentHandle>;
+  createAgent: CreateAgent;
   signal?: AbortSignal;
   log?: (message: string) => void;
   retryBaseMs?: number;
@@ -63,7 +63,7 @@ interface MessageContext {
   botToken: string;
   stateDir: string;
   config: BotConfig;
-  agent: AgentHandle;
+  getAgent: (ownerUserId: string) => Promise<AgentHandle>;
   typingTicket?: string;
   log: (message: string) => void;
 }
@@ -125,7 +125,8 @@ async function handleMessage(msg: InboundMessage, ctx: MessageContext): Promise<
   const typingTimer = setInterval(() => void sendTypingNow(), 5000);
   typingTimer.unref?.();
   try {
-    reply = await ctx.agent.prompt(textItem.text ?? '');
+    const agent = await ctx.getAgent(msg.fromUserId);
+    reply = await agent.prompt(textItem.text ?? '');
   } catch (error) {
     await outbound(`处理失败：${errorMessage(error)}`);
     return;
@@ -154,7 +155,7 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   } = options;
   acquireLock(stateDir);
-  let agent: AgentHandle | undefined;
+  const agents = new Map<string, AgentHandle>();
   const stop = new AbortController();
   const onExternalAbort = () => stop.abort();
   if (signal?.aborted) stop.abort();
@@ -171,15 +172,21 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
       saveState(stateDir, { cursor: safeCursor, processed_fingerprints: processedFingerprints });
     };
 
-    const cwd = config.cwd ?? homedir();
-    agent = await createAgent(cwd);
+    const cwd = resolveCwd(config);
+    const getAgent = async (ownerUserId: string): Promise<AgentHandle> => {
+      const existing = agents.get(ownerUserId);
+      if (existing) return existing;
+      const created = await createAgent(cwd, ownerSessionDir(stateDir, ownerUserId));
+      agents.set(ownerUserId, created);
+      return created;
+    };
     let typingTicket: string | undefined;
     try {
       typingTicket = (await getConfig(baseUrl, botToken)).typingTicket;
     } catch (error) {
       log(`获取 typing ticket 失败：${errorMessage(error)}`);
     }
-    const context: MessageContext = { baseUrl, botToken, stateDir, config, agent, typingTicket, log };
+    const context: MessageContext = { baseUrl, botToken, stateDir, config, getAgent, typingTicket, log };
 
     const queue: QueuedInbound[] = [];
     let waiter: ((item: QueuedInbound | undefined) => void) | undefined;
@@ -303,7 +310,13 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
   } finally {
     signal?.removeEventListener('abort', onExternalAbort);
     try {
-      await agent?.dispose();
+      for (const agent of agents.values()) {
+        try {
+          await agent.dispose();
+        } catch (error) {
+          log(`释放 Pi Session 失败：${errorMessage(error)}`);
+        }
+      }
     } finally {
       releaseLock(stateDir);
     }
