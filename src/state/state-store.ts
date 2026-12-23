@@ -182,6 +182,15 @@ export class BotStateStore {
     return run;
   }
 
+  snapshot(): BotState {
+    return {
+      cursor: this.state.cursor,
+      processed_fingerprints: [...this.state.processed_fingerprints],
+      ...(this.state.context_tokens ? { context_tokens: { ...this.state.context_tokens } } : {}),
+      ...(this.state.reminder ? { reminder: { ...this.state.reminder } } : {}),
+    };
+  }
+
   async close(): Promise<void> {
     await this.flush();
   }

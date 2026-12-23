@@ -47,3 +47,49 @@ tmux new-session -d -s pi 'cd /home/sunqiulei && pi'
 
 日志在 `~/.pi/agent/wechat-ilink/wechat-ilink.log`（或 `WECHAT_ILINK_LOG_FILE` 覆盖）。
 
+
+## 外部程序触发推送（方案 A + B）
+
+外部脚本（定时任务、监控、其他程序）可以发微信 Push，不需要经过模型：
+
+### 方案 A：本地控制接口（Pi 扩展运行时优先）
+
+Pi 扩展在通道激活时监听状态目录下的 Unix domain socket（权限 0600）：
+
+```
+~/.pi/agent/wechat-ilink/control.sock
+```
+
+请求（本机 HTTP over Unix socket）：
+
+```bash
+curl --unix-socket ~/.pi/agent/wechat-ilink/control.sock \
+  -X POST http://localhost/send \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"定时提醒：该喝水了"}'
+```
+
+响应：
+
+- `200 {"ok":true,"ownerUserId":"…","chunks":1}`
+- `400` JSON/字段错误或文本为空/过长（上限 20000 字符、请求体 64KB）
+- `409` Context Token 过期/未认领 Owner 等推送校验失败
+- `500` 其他发送错误
+
+该接口直接用扩展内存里的实时 Context Token 发送（不读磁盘旧状态），不复用/不修改消息队列，写运行日志。扩展停止/退出/切会话时关闭并删除 socket；socket 只随持有 Bot 的扩展实例存在。
+
+### 方案 B：独立 CLI 直连发送（A 不可用时自动回退）
+
+```bash
+pnpm wechat:push "定时提醒：该喝水了"
+# 跳过本地接口，直接发送：
+pnpm wechat:push --direct "定时提醒：该喝水了"
+```
+
+`src/cli/push.ts` 的行为：
+1. 先尝试连接 `control.sock` 发 `POST /send`
+2. 连接失败/超时/服务返回非校验类错误（如 5xx）→ 自动回退为直接读取 `token.json` + `state.json` 调用 iLink `sendmessage`（复用 `pushText`：24h 校验、切块）
+3. 本地接口返回 `400/409` 属明确业务错误，直接报错退出，不再回退
+4. 退出码：成功 0，失败非 0；Windows 无 Unix socket 会自动走回退直连
+
+限制：方案 B 只发不收，不会刷新 Context Token；过期需要先有微信消息进入（Pi 扩展运行时自动刷新/提醒）。

@@ -11,6 +11,7 @@ import {
   type InboundMessage,
 } from '../ilink/client.ts';
 import { chunkText } from '../bridge/chunk.ts';
+import { pushText, PushError } from '../bridge/push.ts';
 import { loadConfig, saveConfig, type BotConfig } from '../state/config-store.ts';
 import { acquireLock, releaseLock } from '../state/lock.ts';
 import { BotStateStore } from '../state/state-store.ts';
@@ -657,6 +658,23 @@ export class WechatChannel {
         this.handleRetryableFailure(item, sendError);
       }
     }
+  }
+
+  /** Send a Push using the channel's live in-memory state (control interface / external programs). */
+  async sendPush(text: string): Promise<{ ownerUserId: string; chunks: number }> {
+    if (!this.active || this.stopController.signal.aborted || !this.store) {
+      throw new PushError('微信通道未连接');
+    }
+    const result = await pushText({
+      stateDir: this.options.stateDir,
+      text,
+      credentials: { baseUrl: this.options.baseUrl, botToken: this.options.botToken, savedAt: '' },
+      config: this.config,
+      state: this.store.snapshot(),
+      log: (message) => this.log(message),
+      signal: this.stopController.signal,
+    });
+    return { ownerUserId: result.ownerUserId, chunks: result.chunks };
   }
 
   /** Called by the host when the agent run triggered by a WeChat Inbound settles. */

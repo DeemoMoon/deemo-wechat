@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { PushError } from '../bridge/push.ts';
 import { createWechatSendTool } from '../bridge/push-tool.ts';
 import { login } from '../ilink/login.ts';
 import { createFileLogger, type FileLogger } from '../log.ts';
@@ -12,6 +13,7 @@ import { defaultStateDir, loadCredentials } from '../state/token-store.ts';
 import { errorMessage } from '../util.ts';
 import { WechatChannel, type ChannelStatus } from './channel.ts';
 import { PANEL_WIDTH, WechatPanel, type PanelPhase, type WechatPanelActions, type WechatPanelState } from './panel.ts';
+import { startControlServer, type ControlServer } from './control-server.ts';
 import { SessionBridge } from './session-bridge.ts';
 import { createSessionFile, formatSessionList, listSessions, resolveSession, type SessionInfo } from './sessions.ts';
 
@@ -64,6 +66,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   let panelState: WechatPanelState | undefined;
   let panelRefreshTimer: ReturnType<typeof setInterval> | undefined;
   let closePanelOverlay: (() => void) | undefined;
+  let controlServer: ControlServer | undefined;
   const sessionBridge = new SessionBridge();
 
   const notify = (message: string, type: 'info' | 'warning' | 'error' = 'info') => {
@@ -76,11 +79,45 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
   const expandHome = (value: string): string =>
     value === '~' ? homedir() : value.startsWith('~/') ? join(homedir(), value.slice(2)) : value;
 
+  const stopControlServer = async (): Promise<void> => {
+    const server = controlServer;
+    controlServer = undefined;
+    if (!server) return;
+    try {
+      await server.close();
+    } catch (error) {
+      log(`关闭控制接口失败：${errorMessage(error)}`);
+    }
+  };
+
+  const startControlServerFor = async (target: WechatChannel, generation: number): Promise<void> => {
+    if (controlServer) return;
+    const socketPath = join(stateDir, 'control.sock');
+    try {
+      const server = await startControlServer({
+        socketPath,
+        log,
+        send: async (text) => {
+          if (channel !== target || !target.status().active) throw new PushError('微信通道未连接');
+          return target.sendPush(text);
+        },
+      });
+      if (channel !== target || generation !== channelGeneration || disposed) {
+        await server.close().catch((error) => log(`关闭过期控制接口失败：${errorMessage(error)}`));
+        return;
+      }
+      controlServer = server;
+    } catch (error) {
+      log(`控制接口启动失败：${errorMessage(error)}`);
+    }
+  };
+
   const stopChannel = async (): Promise<void> => {
     channelGeneration += 1;
     const current = channel;
     channel = undefined;
     const pendingStart = startTask;
+    await stopControlServer();
     if (pendingStart) await pendingStart.catch(() => {});
     if (current) await current.stop();
   };
@@ -148,6 +185,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
           panelView?.requestRender();
         }
         if (!nextStatus.active && nextStatus.detail.startsWith('错误')) {
+          void stopControlServer();
           notify(nextStatus.detail, 'error');
         }
       },
@@ -163,6 +201,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
         channel = next;
         lastStartError = undefined;
         log('扩展已接管微信通道');
+        await startControlServerFor(next, generation);
         return true;
       } catch (error) {
         const message = errorMessage(error);

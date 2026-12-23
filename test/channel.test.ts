@@ -380,3 +380,24 @@ test('refresh confirmation retries a transient failure without forwarding the re
     await fake.close();
   }
 });
+
+test('channel sendPush uses the live in-memory Context Token', async () => {
+  const fake = await startFakeIlink({
+    updates: [{ msgs: [textMessage('owner@im.wechat', '你好', 'ctx-live')], cursor: 'cur-1' }],
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), 'ilink-state-'));
+  const { channel, host } = await startChannelForTest(fake, stateDir, fakeHost());
+  try {
+    await waitFor(() => host.injected.length === 1);
+    const result = await channel.sendPush('外部程序推送');
+    assert.equal(result.chunks, 1);
+    assert.ok(
+      sentMessages(fake).some(
+        (m) => m.item_list[0].text_item?.text === '外部程序推送' && m.context_token === 'ctx-live',
+      ),
+    );
+  } finally {
+    await channel.stop().catch(() => {});
+    await fake.close();
+  }
+});

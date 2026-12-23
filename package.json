@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit && node --test test/*.test.ts",
-    "prepare": "node scripts/install-hooks.mjs"
+    "prepare": "node scripts/install-hooks.mjs",
+    "wechat:push": "node src/cli/push.ts"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.11.0",
