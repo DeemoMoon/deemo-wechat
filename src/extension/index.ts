@@ -593,7 +593,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
           content: [
             {
               type: 'text',
-              text: `已创建会话 ${sessionLabel(session)}，cwd=${session.cwd}；本轮结束后自动切换过去。`,
+              text: `Created session ${sessionLabel(session)} (cwd=${session.cwd}); switching after this turn.`,
             },
           ],
           details: { sessionId: session.id, path: session.path, cwd: session.cwd },
@@ -601,7 +601,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       } catch (error) {
         const message = errorMessage(error);
         if (shouldPush) await pushSessionOutcome(`创建会话失败：${message}`, 'create');
-        return { content: [{ type: 'text', text: `创建会话失败：${message}` }], details: { error: message }, isError: true };
+        return { content: [{ type: 'text', text: `Create session failed: ${message}` }], details: { error: message }, isError: true };
       }
     },
   });
@@ -617,10 +617,10 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
       const shouldPush = activeRunIsChannel || Boolean(channel?.status().active);
       const session = await resolveSession(params.session, await listSessions({ limit: 1000, onWarn: log }), log);
       if (!session) {
-        const message = `找不到会话：${params.session}`;
+        const message = `Session not found: ${params.session}`;
         if (shouldPush) await pushSessionOutcome(`切换会话失败：${message}`, 'lookup');
         return {
-          content: [{ type: 'text', text: `${message}。` }],
+          content: [{ type: 'text', text: `${message}.` }],
           details: { error: 'not found' },
           isError: true,
         };
@@ -630,7 +630,7 @@ export default function wechatIlinkExtension(pi: ExtensionAPI) {
         content: [
           {
             type: 'text',
-            text: `已安排在本轮结束后切换到会话 ${sessionLabel(session)}（cwd=${session.cwd}）。`,
+            text: `Scheduled switch to session ${sessionLabel(session)} (cwd=${session.cwd}) after this turn.`,
           },
         ],
         details: { sessionId: session.id, path: session.path },

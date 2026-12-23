@@ -35,6 +35,6 @@ test('Owner resolution prefers configured owner_user_id and falls back to the st
   assert.equal(resolveOwnerContextToken(state, undefined, now).ownerUserId, 'owner-a@im.wechat');
   assert.throws(
     () => resolveOwnerContextToken(state, 'missing@im.wechat', now),
-    /没有可用的 Context Token/,
+    /has no Context Token/,
   );
 });

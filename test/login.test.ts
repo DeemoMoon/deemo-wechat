@@ -57,7 +57,7 @@ test('login fails clearly when the QR endpoint errors', async () => {
   try {
     await assert.rejects(
       login({ baseUrl: fake.baseUrl, stateDir, displayQr: () => {}, pollIntervalMs: 1 }),
-      /获取登录二维码失败：HTTP 500/,
+      /Failed to get login QR code: HTTP 500/,
     );
   } finally {
     await fake.close();
@@ -74,7 +74,7 @@ test('login fails clearly when the QR response has no qrcode', async () => {
   try {
     await assert.rejects(
       login({ baseUrl: fake.baseUrl, stateDir, displayQr: () => {}, pollIntervalMs: 1 }),
-      /缺少 qrcode/,
+      /missing qrcode/,
     );
   } finally {
     await fake.close();

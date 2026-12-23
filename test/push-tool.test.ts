@@ -73,7 +73,7 @@ test('wechat_send tool sends a Push to the Owner with the latest Context Token w
     const result = await tool.execute('call-1', { text: '你好，Owner' });
 
     assert.notEqual(result.isError, true);
-    assert.match(resultText(result), /已通过微信发送/);
+    assert.match(resultText(result), /Sent via WeChat/);
     const sent = sentMessages(fake);
     assert.equal(sent.length, 1);
     assert.equal(sent[0].to_user_id, 'owner@im.wechat');
@@ -119,8 +119,8 @@ test('wechat_send tool returns an explicit error and sends nothing when the Cont
     const result = await tool.execute('call-expired', { text: 'hello' });
 
     assert.equal(result.isError, true);
-    assert.match(resultText(result), /过期/);
-    assert.match(resultText(result), /24 小时/);
+    assert.match(resultText(result), /expired/i);
+    assert.match(resultText(result), /24 hours/);
     assert.equal(sentMessages(fake).length, 0);
   } finally {
     await fake.close();

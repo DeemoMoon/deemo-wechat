@@ -31,14 +31,14 @@ export function createWechatSendTool(
           signal,
         });
         return {
-          content: [{ type: 'text', text: `已通过微信发送（${result.chunks} 段）` }],
+          content: [{ type: 'text', text: `Sent via WeChat (${result.chunks} chunks)` }],
           details: { ownerUserId: result.ownerUserId, chunks: result.chunks },
         };
       } catch (error) {
         const message = errorMessage(error);
         options.log?.(`发出 Push 失败：${message}`);
         return {
-          content: [{ type: 'text', text: `微信发送失败：${message}` }],
+          content: [{ type: 'text', text: `WeChat send failed: ${message}` }],
           details: { error: message },
           isError: true,
         };

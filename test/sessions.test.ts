@@ -25,7 +25,7 @@ test('createSessionFile writes a switchable session file with cwd and name', asy
 
 test('createSessionFile rejects a missing cwd and resolveSession returns nothing for unknown ids', async () => {
   const sessionDir = mkdtempSync(join(tmpdir(), 'pi-sessions-'));
-  await assert.rejects(createSessionFile({ cwd: join(sessionDir, 'missing'), sessionDir }), /工作目录/);
+  await assert.rejects(createSessionFile({ cwd: join(sessionDir, 'missing'), sessionDir }), /Working directory/);
   assert.equal(await resolveSession('deadbeef', []), undefined);
 });
 

@@ -111,7 +111,7 @@ test('wechat:push falls back and reports an explicit error when the token is exp
   try {
     const result = await runPush(stateDir, ['too', 'late']);
     assert.notEqual(result.code, 0);
-    assert.match(result.stderr, /过期/);
+    assert.match(result.stderr, /expired/i);
     assert.equal(fake.requests.filter((r) => r.path === '/ilink/bot/sendmessage').length, 0);
   } finally {
     await fake.close();
