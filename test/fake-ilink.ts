@@ -11,12 +11,9 @@ export interface FakeIlinkUpdate {
 }
 
 export interface FakeIlinkOptions {
-  qrcode?: string;
-  qrContent?: string;
   statuses?: Array<Record<string, unknown>>;
   updates?: FakeIlinkUpdate[];
   failures?: Record<string, FakeIlinkFailure | FakeIlinkFailure[]>;
-  longPollDelayMs?: number;
   failSendMessageAt?: number[];
   getConfigDelayMs?: number;
 }
@@ -40,7 +37,7 @@ export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIli
   const requests: FakeIlinkRequest[] = [];
   let statusIndex = 0;
   let sendMessageCount = 0;
-  const qrcode = options.qrcode ?? 'qr-1';
+  const qrcode = 'qr-1';
   const batches: Array<{ msgs: unknown[]; cursor: string }> = [];
   const pendingTimers = new Set<NodeJS.Timeout>();
 
@@ -77,7 +74,7 @@ export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIli
         return;
       }
       if (url.pathname === '/ilink/bot/get_bot_qrcode') {
-        res.end(JSON.stringify({ qrcode, qrcode_img_content: options.qrContent ?? 'https://example.test/qr.png' }));
+        res.end(JSON.stringify({ qrcode, qrcode_img_content: 'https://example.test/qr.png' }));
         return;
       }
       if (url.pathname === '/ilink/bot/get_qrcode_status') {
@@ -108,16 +105,7 @@ export async function startFakeIlink(options: FakeIlinkOptions): Promise<FakeIli
             }),
           );
         };
-        const delay = options.longPollDelayMs ?? 0;
-        if (delay > 0) {
-          const timer = setTimeout(() => {
-            pendingTimers.delete(timer);
-            respond();
-          }, delay);
-          pendingTimers.add(timer);
-        } else {
-          respond();
-        }
+        respond();
         return;
       }
       if (url.pathname === '/ilink/bot/sendmessage') {

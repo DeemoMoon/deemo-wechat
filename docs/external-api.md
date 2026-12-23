@@ -5,6 +5,7 @@
 - 入口命令：`wechat-push`（包 `bin`，也可 `node <本仓库>/bin/wechat-push.mjs` 或 `pnpm wechat:push`）
 - 接口版本：`apiVersion: "1"`
 - 自描述：`wechat-push --help`、`wechat-push --capabilities`（机器可读 JSON）、`wechat-push --version`
+- 放到 PATH（可选）：在仓库执行 `pnpm link --global`（Windows 同理）后可直接输入 `wechat-push`；不链接时用 `node <本仓库>/bin/wechat-push.mjs`
 
 ## 两条传输（自动选择）
 

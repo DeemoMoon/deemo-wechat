@@ -179,7 +179,7 @@ export class WechatPanel implements Component {
           ...this.field('当前会话', state.sessionLabel ?? '当前会话'),
           ...this.field('工作目录', state.cwd ?? '—'),
           ...this.field('通道', detail),
-          ...this.field('推送窗口', state.pushWindow ?? '暂无（先给 Bot 发条消息）'),
+          ...this.field('推送窗口', state.pushWindow ?? '暂无（先给微信机器人发条消息）'),
         ];
         return { body: rows, hint: '按 L 重新登录 · 按 O 退出 · 按 R 刷新 · Esc 关闭' };
       }

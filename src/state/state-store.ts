@@ -1,4 +1,4 @@
-import { rememberFingerprint } from '../bridge/dedup.ts';
+import { MAX_PROCESSED_FINGERPRINTS, rememberFingerprint } from '../bridge/dedup.ts';
 import { readPrivateJson, writePrivateJson, writePrivateJsonAsync } from './private-json.ts';
 
 export interface ContextTokenRecord {
@@ -17,8 +17,6 @@ export interface BotState {
   context_tokens?: Record<string, ContextTokenRecord>;
   reminder?: ReminderState;
 }
-
-export const MAX_PROCESSED_FINGERPRINTS = 200;
 
 function loadContextTokens(raw: unknown): Record<string, ContextTokenRecord> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
